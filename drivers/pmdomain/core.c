@@ -1362,6 +1362,18 @@ static int __init pd_ignore_unused_setup(char *__unused)
 __setup("pd_ignore_unused", pd_ignore_unused_setup);
 
 /**
+ * pm_genpd_ignore_unused - was pd_ignore_unused given on the command line?
+ *
+ * Providers with their own sync_state handling use this to keep the votes the
+ * bootloader left in place, as the core does for genpd_power_off_unused().
+ */
+bool pm_genpd_ignore_unused(void)
+{
+	return pd_ignore_unused;
+}
+EXPORT_SYMBOL_GPL(pm_genpd_ignore_unused);
+
+/**
  * genpd_power_off_unused - Power off all PM domains with no devices in use.
  */
 static int __init genpd_power_off_unused(void)
