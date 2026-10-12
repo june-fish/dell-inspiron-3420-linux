@@ -3937,10 +3937,6 @@ struct qmp_pcie_offsets {
 	u16 rx;
 	u16 tx2;
 	u16 rx2;
-	u16 tx3;
-	u16 rx3;
-	u16 tx4;
-	u16 rx4;
 	u16 txz;
 	u16 rxz;
 	u16 txrxz;
@@ -4027,10 +4023,6 @@ struct qmp_pcie {
 	void __iomem *rx;
 	void __iomem *tx2;
 	void __iomem *rx2;
-	void __iomem *tx3;
-	void __iomem *rx3;
-	void __iomem *tx4;
-	void __iomem *rx4;
 	void __iomem *txz;
 	void __iomem *rxz;
 	void __iomem *ln_shrd;
@@ -4157,26 +4149,6 @@ static const struct qmp_pcie_offsets qmp_pcie_offsets_v4x2 = {
 	.rx		= 0x0400,
 	.tx2		= 0x0600,
 	.rx2		= 0x0800,
-};
-
-/*
- * SC8180X's only four-lane PHY (PCIe port 2). Lanes 1-2 use the v4x2 layout;
- * the TX/RX blocks of lanes 3-4 follow in the next 4 KiB. Layout found by
- * reading the registers on a Dell Inspiron 14 3420: 0x1000-0x17ff holds two
- * TX/RX-shaped block pairs and nothing else.
- */
-static const struct qmp_pcie_offsets qmp_pcie_offsets_v4x4 = {
-	.serdes		= 0,
-	.pcs		= 0x0a00,
-	.pcs_misc	= 0x0e00,
-	.tx		= 0x0200,
-	.rx		= 0x0400,
-	.tx2		= 0x0600,
-	.rx2		= 0x0800,
-	.tx3		= 0x1000,
-	.rx3		= 0x1200,
-	.tx4		= 0x1400,
-	.rx4		= 0x1600,
 };
 
 static const struct qmp_pcie_offsets qmp_pcie_offsets_v4_20 = {
@@ -4819,33 +4791,6 @@ static const struct qmp_phy_cfg sc8180x_pciephy_cfg = {
 	.lanes			= 2,
 
 	.offsets		= &qmp_pcie_offsets_v4x2,
-
-	.tbls = {
-		.serdes		= sc8180x_qmp_pcie_serdes_tbl,
-		.serdes_num	= ARRAY_SIZE(sc8180x_qmp_pcie_serdes_tbl),
-		.tx		= sc8180x_qmp_pcie_tx_tbl,
-		.tx_num		= ARRAY_SIZE(sc8180x_qmp_pcie_tx_tbl),
-		.rx		= sc8180x_qmp_pcie_rx_tbl,
-		.rx_num		= ARRAY_SIZE(sc8180x_qmp_pcie_rx_tbl),
-		.pcs		= sc8180x_qmp_pcie_pcs_tbl,
-		.pcs_num	= ARRAY_SIZE(sc8180x_qmp_pcie_pcs_tbl),
-		.pcs_misc	= sc8180x_qmp_pcie_pcs_misc_tbl,
-		.pcs_misc_num	= ARRAY_SIZE(sc8180x_qmp_pcie_pcs_misc_tbl),
-	},
-	.reset_list		= sdm845_pciephy_reset_l,
-	.num_resets		= ARRAY_SIZE(sdm845_pciephy_reset_l),
-	.vreg_list		= qmp_phy_vreg_l,
-	.num_vregs		= ARRAY_SIZE(qmp_phy_vreg_l),
-	.regs			= pciephy_v4_regs_layout,
-
-	.pwrdn_ctrl		= SW_PWRDN | REFCLK_DRV_DSBL,
-	.phy_status		= PHYSTATUS,
-};
-
-static const struct qmp_phy_cfg sc8180x_qmp_gen3x4_pciephy_cfg = {
-	.lanes			= 4,
-
-	.offsets		= &qmp_pcie_offsets_v4x4,
 
 	.tbls = {
 		.serdes		= sc8180x_qmp_pcie_serdes_tbl,
@@ -5714,14 +5659,6 @@ static void qmp_pcie_init_registers(struct qmp_pcie *qmp, const struct qmp_phy_c
 		qmp_configure_lane(qmp->dev, rx2, tbls->rx, tbls->rx_num, 2);
 	}
 
-	/* Four lanes in a single PHY instance, without a second port. */
-	if (cfg->lanes >= 4 && qmp->tx3) {
-		qmp_configure_lane(qmp->dev, qmp->tx3, tbls->tx, tbls->tx_num, 1);
-		qmp_configure_lane(qmp->dev, qmp->rx3, tbls->rx, tbls->rx_num, 1);
-		qmp_configure_lane(qmp->dev, qmp->tx4, tbls->tx, tbls->tx_num, 2);
-		qmp_configure_lane(qmp->dev, qmp->rx4, tbls->rx, tbls->rx_num, 2);
-	}
-
 	qmp_configure(qmp->dev, pcs, tbls->pcs, tbls->pcs_num);
 	qmp_configure(qmp->dev, pcs_misc, tbls->pcs_misc, tbls->pcs_misc_num);
 	qmp_configure(qmp->dev, pcs_lane1, tbls->pcs_lane1, tbls->pcs_lane1_num);
@@ -6317,13 +6254,6 @@ static int qmp_pcie_parse_dt(struct qmp_pcie *qmp)
 	qmp->tx = base + offs->tx;
 	qmp->rx = base + offs->rx;
 
-	if (offs->tx3) {
-		qmp->tx3 = base + offs->tx3;
-		qmp->rx3 = base + offs->rx3;
-		qmp->tx4 = base + offs->tx4;
-		qmp->rx4 = base + offs->rx4;
-	}
-
 	if (cfg->lanes >= 2) {
 		qmp->tx2 = base + offs->tx2;
 		qmp->rx2 = base + offs->rx2;
@@ -6493,9 +6423,6 @@ static const struct of_device_id qmp_pcie_of_match_table[] = {
 	}, {
 		.compatible = "qcom,sc8180x-qmp-pcie-phy",
 		.data = &sc8180x_pciephy_cfg,
-	}, {
-		.compatible = "qcom,sc8180x-qmp-gen3x4-pcie-phy",
-		.data = &sc8180x_qmp_gen3x4_pciephy_cfg,
 	}, {
 		.compatible = "qcom,sc8280xp-qmp-gen3x1-pcie-phy",
 		.data = &sc8280xp_qmp_gen3x1_pciephy_cfg,
