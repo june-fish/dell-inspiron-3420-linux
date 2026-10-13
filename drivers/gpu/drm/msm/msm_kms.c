@@ -21,6 +21,15 @@
 #include "msm_kms.h"
 #include "msm_mmu.h"
 
+/*
+ * Bring-up aid: let KMS come up on a display controller that has no IOMMU
+ * (firmware left its SMMU stream in bypass).  Scanout then only works from
+ * physically contiguous buffers below 4 GiB, see msm_gem.c.
+ */
+static bool kms_no_iommu;
+MODULE_PARM_DESC(kms_no_iommu, "Allow KMS without an IOMMU, scanning out physically contiguous buffers (0=refuse (default), 1=allow)");
+module_param(kms_no_iommu, bool, 0400);
+
 static const struct drm_mode_config_funcs mode_config_funcs = {
 	.fb_create = msm_framebuffer_create,
 	.atomic_check = msm_atomic_check,
@@ -194,7 +203,16 @@ struct drm_gpuvm *msm_kms_init_vm(struct drm_device *dev, struct device *mdss_de
 		iommu_dev = mdp_dev;
 	else if (mdss_dev && device_iommu_mapped(mdss_dev))
 		iommu_dev = mdss_dev;
-	else {
+	else if (kms_no_iommu) {
+		drm_info(dev, "no IOMMU, fallback to phys contig buffers for scanout\n");
+		/*
+		 * Plane addresses are 32 bit: keep the scanout allocations
+		 * (dma_alloc_attrs() on this device) below 4 GiB.
+		 */
+		dma_set_coherent_mask(mdp_dev, DMA_BIT_MASK(32));
+		kms->phys_scanout = true;
+		return NULL;
+	} else {
 		drm_info(dev, "no IOMMU, bailing out\n");
 		return ERR_PTR(-ENODEV);
 	}

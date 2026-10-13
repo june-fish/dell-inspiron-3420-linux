@@ -90,10 +90,29 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
 		drm_dbg_state(fb->dev, "FB[%u]: iova[%d]: %08llx (%d)\n",
 			      fb->base.id, i, msm_fb->iova[i], ret);
 		if (ret)
-			return ret;
+			goto fail;
 	}
 
 	return 0;
+
+fail:
+	/*
+	 * Undo everything, including prepare_count.  Otherwise the next
+	 * prepare of this fb returns 0 without pinning anything and the
+	 * plane is programmed with address 0, which without an IOMMU is a
+	 * real (and not ours to read) physical address.
+	 */
+	msm_gem_vma_put(fb->obj[i]);
+	while (--i >= 0) {
+		msm_gem_unpin_iova(fb->obj[i], vm);
+		msm_gem_vma_put(fb->obj[i]);
+	}
+	memset(msm_fb->iova, 0, sizeof(msm_fb->iova));
+	atomic_dec(&msm_fb->prepare_count);
+	if (needs_dirtyfb)
+		refcount_dec(&msm_fb->dirtyfb);
+
+	return ret;
 }
 
 void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb)
