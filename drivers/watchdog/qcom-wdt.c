@@ -246,6 +246,17 @@ static int qcom_wdt_get_bootstatus(struct device *dev, struct qcom_wdt *wdt,
 	return 0;
 }
 
+/*
+ * Start the watchdog at probe, before userspace exists. The watchdog core
+ * then keeps it alive from a kernel worker until something opens the device
+ * (or until watchdog.open_timeout expires), so a boot that hangs in the
+ * kernel resets the machine instead of sitting there. Meant for unattended
+ * bring-up of new device trees.
+ */
+static bool early_enable;
+module_param(early_enable, bool, 0444);
+MODULE_PARM_DESC(early_enable, "Start the watchdog when the driver probes");
+
 static int qcom_wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -345,7 +356,7 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	 * might use different ones and set running bit
 	 * to inform the WDT subsystem to ping the WDT
 	 */
-	if (qcom_wdt_is_running(&wdt->wdd)) {
+	if (early_enable || qcom_wdt_is_running(&wdt->wdd)) {
 		qcom_wdt_start(&wdt->wdd);
 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
 	}
