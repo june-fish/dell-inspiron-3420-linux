@@ -237,8 +237,15 @@ static struct page **get_pages_contig(struct drm_gem_object *obj)
 	for (i = 0; i < npages; i++)
 		p[i] = pfn_to_page(pfn + i);
 
-	/* DMA_ATTR_NO_KERNEL_MAPPING memory is not cleared by the allocator. */
+	/*
+	 * DMA_ATTR_NO_KERNEL_MAPPING memory is not cleared by the allocator.
+	 * Clear it through the cached linear map, then clean those lines out
+	 * to memory: the buffer is later written through a write-combined
+	 * vmap and read by the (non-coherent) display engine, and dirty zero
+	 * lines evicted from the cache afterwards would wipe the picture.
+	 */
 	memset(page_address(p[0]), 0, obj->size);
+	dma_sync_single_for_device(dev, dma, obj->size, DMA_BIDIRECTIONAL);
 
 	msm_obj->contig_cookie = cookie;
 	msm_obj->contig_dma = dma;
