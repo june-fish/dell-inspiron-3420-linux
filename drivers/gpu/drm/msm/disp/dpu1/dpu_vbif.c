@@ -255,8 +255,16 @@ void dpu_vbif_init_memtypes(struct dpu_kms *dpu_kms)
 
 	vbif = dpu_kms->hw_vbif;
 	if (vbif && vbif->cap && vbif->ops.set_mem_type) {
+		/*
+		 * Without an IOMMU the fetches reach memory untranslated, and
+		 * the catalog's memtype 3 makes them fail with VBIF errors
+		 * (all-zero pixels) on sc8180x.  Use memtype 2 like the
+		 * firmware does.
+		 */
 		for (j = 0; j < vbif->cap->memtype_count; j++)
-			vbif->ops.set_mem_type(vbif, j, vbif->cap->memtype[j]);
+			vbif->ops.set_mem_type(vbif, j,
+					       dpu_kms->base.phys_scanout ?
+					       2 : vbif->cap->memtype[j]);
 	}
 }
 
