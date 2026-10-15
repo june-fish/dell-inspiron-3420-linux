@@ -137,6 +137,7 @@ struct pmic_glink_altmode {
 	struct pmic_glink_client *client;
 
 	struct work_struct enable_work;
+	bool pan_en_resent;
 
 	struct pmic_glink_altmode_port ports[PMIC_GLINK_MAX_PORTS];
 };
@@ -443,6 +444,15 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 
 	if (port >= ARRAY_SIZE(altmode->ports) || !altmode->ports[port].altmode) {
 		dev_dbg(altmode->dev, "notification on undefined port %d\n", port);
+		/*
+		 * Some sc8180x firmware ignores the PAN_EN sent when the service
+		 * comes up (too early) and only sends these port-less (0x80)
+		 * updates; ask again, once, now that the service is running.
+		 */
+		if (!altmode->pan_en_resent) {
+			altmode->pan_en_resent = true;
+			schedule_work(&altmode->enable_work);
+		}
 		return;
 	}
 
@@ -562,6 +572,8 @@ static void pmic_glink_altmode_pdr_notify(void *priv, int state)
 
 	if (state == SERVREG_SERVICE_STATE_UP)
 		schedule_work(&altmode->enable_work);
+	else
+		altmode->pan_en_resent = false;
 }
 
 static const struct of_device_id pmic_glink_altmode_of_quirks[] = {
