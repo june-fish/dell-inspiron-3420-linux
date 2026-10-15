@@ -7,6 +7,8 @@
 #define pr_fmt(fmt) "PM: " fmt
 
 #include <linux/delay.h>
+#include <linux/moduleparam.h>
+#include <linux/string.h>
 #include <linux/idr.h>
 #include <linux/kernel.h>
 #include <linux/io.h>
@@ -1413,12 +1415,48 @@ late_initcall_sync(genpd_power_off_unused);
  * transitions. The "noirq" callbacks may be executed asynchronously, thus in
  * these cases the lock must be held.
  */
+/*
+ * Domains system sleep must leave powered: a comma-separated list of genpd
+ * names, or "*" for all of them (bring-up aid).
+ */
+static char *sleep_keep_on;
+module_param(sleep_keep_on, charp, 0644);
+MODULE_PARM_DESC(sleep_keep_on, "Power domains (comma-separated, or *) system sleep leaves on");
+
+static bool genpd_sleep_keep_on(struct generic_pm_domain *genpd)
+{
+	const char *p = sleep_keep_on;
+	size_t len = strlen(genpd->name);
+
+	/*
+	 * pd_ignore_unused keeps domains nobody claims powered at boot because
+	 * firmware or hardware outside Linux's view still uses them. Turning
+	 * them off at system sleep instead is just as fatal.
+	 */
+	if (pd_ignore_unused && !genpd->device_count)
+		return true;
+
+	while (p && *p) {
+		const char *end = strchrnul(p, ',');
+
+		if ((end - p == 1 && *p == '*') ||
+		    ((size_t)(end - p) == len && !strncmp(p, genpd->name, len)))
+			return true;
+		p = *end ? end + 1 : end;
+	}
+
+	return false;
+}
+
 static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 				 unsigned int depth)
 {
 	struct gpd_link *link;
 
 	if (!genpd_status_on(genpd) || genpd_is_always_on(genpd))
+		return;
+
+	if (genpd_sleep_keep_on(genpd))
 		return;
 
 	if (genpd->suspended_count != genpd->device_count
