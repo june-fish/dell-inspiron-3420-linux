@@ -369,9 +369,22 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/*
+ * For bringing up system sleep on a machine nobody can power-cycle: keep the
+ * watchdog counting through suspend, so a suspend or resume path that hangs
+ * resets the machine. Only for short, timed sleep cycles (rtcwake): nothing
+ * pets the watchdog while the system sleeps.
+ */
+static bool keep_running_in_suspend;
+module_param(keep_running_in_suspend, bool, 0644);
+MODULE_PARM_DESC(keep_running_in_suspend, "Do not stop the watchdog on system suspend (bring-up)");
+
 static int __maybe_unused qcom_wdt_suspend(struct device *dev)
 {
 	struct qcom_wdt *wdt = dev_get_drvdata(dev);
+
+	if (keep_running_in_suspend)
+		return 0;
 
 	if (watchdog_active(&wdt->wdd))
 		qcom_wdt_stop(&wdt->wdd);
@@ -382,6 +395,9 @@ static int __maybe_unused qcom_wdt_suspend(struct device *dev)
 static int __maybe_unused qcom_wdt_resume(struct device *dev)
 {
 	struct qcom_wdt *wdt = dev_get_drvdata(dev);
+
+	if (keep_running_in_suspend)
+		return 0;
 
 	if (watchdog_active(&wdt->wdd))
 		qcom_wdt_start(&wdt->wdd);
