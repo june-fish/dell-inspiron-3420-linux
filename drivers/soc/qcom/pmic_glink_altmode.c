@@ -6,7 +6,6 @@
 #include <linux/auxiliary_bus.h>
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
-#include <linux/devm-helpers.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
@@ -127,11 +126,8 @@ struct pmic_glink_altmode_port {
 
 #define work_to_altmode(w) container_of((w), struct pmic_glink_altmode, enable_work)
 
-static void pmic_glink_altmode_resume_work(struct work_struct *work);
-
 struct pmic_glink_altmode {
 	struct device *dev;
-	struct delayed_work resume_work;
 
 	unsigned int owner_id;
 
@@ -603,10 +599,6 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 
 	altmode->dev = dev;
 	dev_set_drvdata(dev, altmode);
-	ret = devm_delayed_work_autocancel(dev, &altmode->resume_work,
-					   pmic_glink_altmode_resume_work);
-	if (ret)
-		return ret;
 
 	match = of_match_device(pmic_glink_altmode_of_quirks, dev->parent);
 	if (match)
@@ -739,12 +731,14 @@ MODULE_DEVICE_TABLE(auxiliary, pmic_glink_altmode_id_table);
  * every DP port once all devices have resumed: mux, retimer, orientation
  * and the HPD notification. No PAN_ACK: this is not a firmware message.
  */
-static void pmic_glink_altmode_resume_work(struct work_struct *work)
+static void pmic_glink_altmode_complete(struct device *dev)
 {
-	struct pmic_glink_altmode *altmode = container_of(work, struct pmic_glink_altmode,
-							  resume_work.work);
+	struct pmic_glink_altmode *altmode = dev_get_drvdata(dev);
 	struct pmic_glink_altmode_port *alt_port;
 	int i;
+
+	if (!altmode)
+		return;
 
 	for (i = 0; i < ARRAY_SIZE(altmode->ports); i++) {
 		alt_port = &altmode->ports[i];
@@ -760,20 +754,6 @@ static void pmic_glink_altmode_resume_work(struct work_struct *work)
 					  connector_status_connected :
 					  connector_status_disconnected);
 	}
-}
-
-/*
- * Runs after every device resumed but while user space and freezable
- * workqueues are still frozen, so only schedule: re-running the DP plug
- * sequence (PHY init, link training, DRM hotplug) from here hangs the
- * resume on the sc8180x.
- */
-static void pmic_glink_altmode_complete(struct device *dev)
-{
-	struct pmic_glink_altmode *altmode = dev_get_drvdata(dev);
-
-	if (altmode)
-		schedule_delayed_work(&altmode->resume_work, HZ);
 }
 
 static const struct dev_pm_ops pmic_glink_altmode_pm_ops = {
