@@ -12,6 +12,7 @@
 #include <linux/mutex.h>
 #include <linux/of_clk.h>
 #include <linux/of.h>
+#include <linux/gpio/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
@@ -523,6 +524,8 @@ struct wcd934x_codec {
 	struct device *dev;
 	struct clk_hw hw;
 	struct clk *extclk;
+	struct gpio_desc *us_euro_gpio;
+	bool us_euro_state;
 	struct regmap *regmap;
 	struct regmap *if_regmap;
 	struct slim_device *sdev;
@@ -5791,6 +5794,24 @@ static void wcd934x_put_device_action(void *data)
 	put_device(dev);
 }
 
+/*
+ * Ground/mic swap for 4-pole plugs whose sleeve/ring order does not match
+ * the jack ("US/EURO" switch, same as wcd938x). MBHC calls this when it
+ * finds a cross connection and retries the detection.
+ */
+static bool wcd934x_swap_gnd_mic(struct snd_soc_component *component)
+{
+	struct wcd934x_codec *wcd = dev_get_drvdata(component->dev);
+
+	if (!wcd->us_euro_gpio)
+		return false;
+
+	wcd->us_euro_state = !wcd->us_euro_state;
+	gpiod_set_value(wcd->us_euro_gpio, wcd->us_euro_state);
+
+	return true;
+}
+
 static int wcd934x_codec_parse_data(struct wcd934x_codec *wcd)
 {
 	struct device *dev = &wcd->sdev->dev;
@@ -5828,6 +5849,18 @@ static int wcd934x_codec_parse_data(struct wcd934x_codec *wcd)
 	cfg->hph_thr = 50;
 
 	wcd_dt_parse_mbhc_data(dev, cfg);
+
+	wcd->us_euro_gpio = devm_fwnode_gpiod_get(dev,
+						  of_fwnode_handle(dev->parent->of_node),
+						  "us-euro", GPIOD_OUT_LOW,
+						  "wcd934x-us-euro");
+	if (IS_ERR(wcd->us_euro_gpio)) {
+		if (PTR_ERR(wcd->us_euro_gpio) != -ENOENT)
+			return dev_err_probe(dev, PTR_ERR(wcd->us_euro_gpio),
+					     "us-euro swap GPIO\n");
+		wcd->us_euro_gpio = NULL;
+	}
+	cfg->swap_gnd_mic = wcd934x_swap_gnd_mic;
 
 	return 0;
 }
