@@ -5850,16 +5850,11 @@ static int wcd934x_codec_parse_data(struct wcd934x_codec *wcd)
 
 	wcd_dt_parse_mbhc_data(dev, cfg);
 
-	wcd->us_euro_gpio = devm_fwnode_gpiod_get(dev,
-						  of_fwnode_handle(dev->parent->of_node),
-						  "us-euro", GPIOD_OUT_LOW,
-						  "wcd934x-us-euro");
-	if (IS_ERR(wcd->us_euro_gpio)) {
-		if (PTR_ERR(wcd->us_euro_gpio) != -ENOENT)
-			return dev_err_probe(dev, PTR_ERR(wcd->us_euro_gpio),
-					     "us-euro swap GPIO\n");
-		wcd->us_euro_gpio = NULL;
-	}
+	/* dev is the SLIMbus device, whose of_node is the codec node */
+	wcd->us_euro_gpio = devm_gpiod_get_optional(dev, "us-euro", GPIOD_OUT_LOW);
+	if (IS_ERR(wcd->us_euro_gpio))
+		return dev_err_probe(dev, PTR_ERR(wcd->us_euro_gpio),
+				     "us-euro swap GPIO\n");
 	cfg->swap_gnd_mic = wcd934x_swap_gnd_mic;
 
 	return 0;
