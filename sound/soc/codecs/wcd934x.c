@@ -526,6 +526,7 @@ struct wcd934x_codec {
 	struct clk *extclk;
 	struct gpio_desc *us_euro_gpio;
 	bool us_euro_state;
+	bool mbhc_micb_mclk;
 	struct regmap *regmap;
 	struct regmap *if_regmap;
 	struct slim_device *sdev;
@@ -2453,13 +2454,23 @@ static int wcd934x_mbhc_request_micbias(struct snd_soc_component *component,
 	struct wcd934x_codec *wcd = dev_get_drvdata(component->dev);
 	int ret;
 
-	if (req == MICB_ENABLE)
+	/*
+	 * MBHC disables the bias from several places for one enable (plug
+	 * report, removal, detection end), so hold MCLK once per enable
+	 * rather than once per call: "ln_bb_clk2 already unprepared" WARN
+	 * on every plug removal otherwise.
+	 */
+	if (req == MICB_ENABLE && !wcd->mbhc_micb_mclk) {
 		__wcd934x_cdc_mclk_enable(wcd, true);
+		wcd->mbhc_micb_mclk = true;
+	}
 
 	ret = wcd934x_micbias_control(component, micb_num, req, false);
 
-	if (req == MICB_DISABLE)
+	if (req == MICB_DISABLE && wcd->mbhc_micb_mclk) {
 		__wcd934x_cdc_mclk_enable(wcd, false);
+		wcd->mbhc_micb_mclk = false;
+	}
 
 	return ret;
 }
