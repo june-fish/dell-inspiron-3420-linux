@@ -2214,15 +2214,6 @@ static int wcd934x_comp_init(struct snd_soc_component *component)
 	wcd934x_enable_efuse_sensing(wcd);
 	wcd934x_get_version(wcd);
 
-	/*
-	 * Headphone PA over-current protection: the chip reset value (0x38)
-	 * keeps the current limit low enough that the OCP comparator trips
-	 * continuously on an ordinary 16-32 ohm load (thousands of
-	 * HPH_PA_OCPL/R_FAULT interrupts per second, output clamped). Program
-	 * the same limit as the wcd9335 driver and Qualcomm's wcd934x driver.
-	 */
-	regmap_update_bits(wcd->regmap, WCD934X_HPH_OCP_CTL, 0xff, 0x5a);
-
 	return 0;
 }
 
