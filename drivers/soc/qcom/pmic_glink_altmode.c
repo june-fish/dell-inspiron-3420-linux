@@ -9,6 +9,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/pm.h>
 #include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/soc/qcom/pdr.h>
@@ -597,6 +598,7 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 		return -ENOMEM;
 
 	altmode->dev = dev;
+	dev_set_drvdata(dev, altmode);
 
 	match = of_match_device(pmic_glink_altmode_of_quirks, dev->parent);
 	if (match)
@@ -721,10 +723,48 @@ static const struct auxiliary_device_id pmic_glink_altmode_id_table[] = {
 };
 MODULE_DEVICE_TABLE(auxiliary, pmic_glink_altmode_id_table);
 
+/*
+ * The firmware only reports changes, so after a system sleep in which the
+ * DisplayPort connector was taken down (an active alt-mode link hangs the
+ * sc8180x in the noirq phase, so the sleep hook forces it off), nothing
+ * tells DRM that the sink is still there. Re-apply the last known state of
+ * every DP port once all devices have resumed: mux, retimer, orientation
+ * and the HPD notification. No PAN_ACK: this is not a firmware message.
+ */
+static void pmic_glink_altmode_complete(struct device *dev)
+{
+	struct pmic_glink_altmode *altmode = dev_get_drvdata(dev);
+	struct pmic_glink_altmode_port *alt_port;
+	int i;
+
+	if (!altmode)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(altmode->ports); i++) {
+		alt_port = &altmode->ports[i];
+		if (!alt_port->altmode || alt_port->svid != USB_TYPEC_DP_SID ||
+		    alt_port->mux_ctrl == MUX_CTRL_STATE_NO_CONN)
+			continue;
+
+		typec_switch_set(alt_port->typec_switch, alt_port->orientation);
+		pmic_glink_altmode_enable_dp(altmode, alt_port, alt_port->mode,
+					     alt_port->hpd_state, alt_port->hpd_irq);
+		drm_aux_hpd_bridge_notify(&alt_port->bridge->dev,
+					  alt_port->hpd_state ?
+					  connector_status_connected :
+					  connector_status_disconnected);
+	}
+}
+
+static const struct dev_pm_ops pmic_glink_altmode_pm_ops = {
+	.complete = pmic_glink_altmode_complete,
+};
+
 static struct auxiliary_driver pmic_glink_altmode_driver = {
 	.name = "pmic_glink_altmode",
 	.probe = pmic_glink_altmode_probe,
 	.id_table = pmic_glink_altmode_id_table,
+	.driver.pm = pm_sleep_ptr(&pmic_glink_altmode_pm_ops),
 };
 
 module_auxiliary_driver(pmic_glink_altmode_driver);
