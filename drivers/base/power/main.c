@@ -63,11 +63,11 @@ static bool dpm_skip_noirq(struct device *dev)
 	size_t len = strlen(name);
 
 	while (p && *p) {
-		const char *end = strchrnul(p, ',');
+		const char *end = p + strcspn(p, ",\n");
 
 		if ((size_t)(end - p) == len && !strncmp(p, name, len))
 			return true;
-		p = *end ? end + 1 : end;
+		p = *end == ',' ? end + 1 : NULL;
 	}
 	return false;
 }
