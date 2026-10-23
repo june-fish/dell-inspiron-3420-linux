@@ -41,6 +41,32 @@
 #include "../base.h"
 #include "power.h"
 
+/*
+ * Bring-up aid (dellimg): abort system suspend cleanly when the N-th device
+ * (counted from 1 in list order; set pm_async=0 for a fixed order) reaches
+ * the late or the noirq phase, and name it. Bisects a suspend hang that
+ * leaves no log: if aborting at N avoids the hang, the culprit comes at or
+ * after N. 0 = off.
+ */
+static unsigned int abort_late_at, abort_noirq_at;
+module_param(abort_late_at, uint, 0644);
+module_param(abort_noirq_at, uint, 0644);
+static atomic_t late_seq, noirq_seq;
+
+static bool dpm_bisect_abort(struct device *dev, atomic_t *seq, unsigned int at,
+			     const char *phase)
+{
+	int n;
+
+	if (!at)
+		return false;
+	n = atomic_inc_return(seq);
+	if (n != at)
+		return false;
+	dev_info(dev, "PM bisect: aborting %s suspend at device #%d\n", phase, n);
+	return true;
+}
+
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "pm."
 
@@ -1530,6 +1556,11 @@ static void device_suspend_noirq(struct device *dev, pm_message_t state, bool as
 	if (READ_ONCE(async_error))
 		goto Complete;
 
+	if (dpm_bisect_abort(dev, &noirq_seq, abort_noirq_at, "noirq")) {
+		WRITE_ONCE(async_error, -EBUSY);
+		goto Complete;
+	}
+
 	if (dev->power.syscore || dev->power.direct_complete)
 		goto Complete;
 
@@ -1614,6 +1645,7 @@ static int dpm_noirq_suspend_devices(pm_message_t state)
 
 	pm_transition = state;
 	async_error = 0;
+	atomic_set(&noirq_seq, 0);
 
 	mutex_lock(&dpm_list_mtx);
 
@@ -1730,7 +1762,8 @@ static void device_suspend_late(struct device *dev, pm_message_t state, bool asy
 	if (READ_ONCE(async_error))
 		goto Complete;
 
-	if (pm_wakeup_pending()) {
+	if (pm_wakeup_pending() ||
+	    dpm_bisect_abort(dev, &late_seq, abort_late_at, "late")) {
 		WRITE_ONCE(async_error, -EBUSY);
 		goto Complete;
 	}
@@ -1823,6 +1856,7 @@ int dpm_suspend_late(pm_message_t state)
 
 	pm_transition = state;
 	async_error = 0;
+	atomic_set(&late_seq, 0);
 
 	wake_up_all_idle_cpus();
 
