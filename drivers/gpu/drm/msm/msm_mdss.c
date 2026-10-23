@@ -39,7 +39,6 @@ struct msm_mdss {
 		unsigned long enabled_mask;
 		struct irq_domain *domain;
 	} irq_controller;
-	int irq;
 	const struct qcom_ubwc_cfg_data *mdss_data;
 	u32 reg_bus_bw;
 	struct icc_path *mdp_path[2];
@@ -421,7 +420,6 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 
 	irq_set_chained_handler_and_data(irq, msm_mdss_irq,
 					 msm_mdss);
-	msm_mdss->irq = irq;
 
 	pm_runtime_enable(&pdev->dev);
 
@@ -446,24 +444,8 @@ static int __maybe_unused mdss_runtime_resume(struct device *dev)
 	return msm_mdss_enable(mdss);
 }
 
-/*
- * The sub-block interrupts are masked in software only (enabled_mask): the
- * chained parent stays enabled at the GIC, and system sleep does not
- * suspend chained interrupts. If a sub-block keeps its line asserted once
- * its handler has been suspended or disabled - the DisplayPort controller
- * does while an alt-mode link is up (Dell Inspiron 14 3420, sc8180x) - the
- * parent fires again and again, and once the MDSS clocks are off its status
- * read stalls the bus: the late/noirq phase of every s2idle with an active
- * DP monitor ended in a watchdog reset. Nothing needs MDSS interrupts while
- * the system sleeps (DP hot-plug comes through the Type-C side), so mask
- * the parent for the duration.
- */
 static int __maybe_unused mdss_pm_suspend(struct device *dev)
 {
-	struct msm_mdss *mdss = dev_get_drvdata(dev);
-
-	if (mdss->irq > 0)
-		disable_irq(mdss->irq);
 
 	if (pm_runtime_suspended(dev))
 		return 0;
@@ -473,16 +455,10 @@ static int __maybe_unused mdss_pm_suspend(struct device *dev)
 
 static int __maybe_unused mdss_pm_resume(struct device *dev)
 {
-	struct msm_mdss *mdss = dev_get_drvdata(dev);
-	int ret = 0;
+	if (pm_runtime_suspended(dev))
+		return 0;
 
-	if (!pm_runtime_suspended(dev))
-		ret = mdss_runtime_resume(dev);
-
-	if (mdss->irq > 0)
-		enable_irq(mdss->irq);
-
-	return ret;
+	return mdss_runtime_resume(dev);
 }
 
 static const struct dev_pm_ops mdss_pm_ops = {
