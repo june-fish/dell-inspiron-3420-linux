@@ -4,6 +4,7 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/dma-direct.h>
 #include <linux/dma-map-ops.h>
 #include <linux/vmalloc.h>
 #include <linux/spinlock.h>
@@ -110,6 +111,10 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
 #ifdef CONFIG_DRM_MSM_KMS
 	struct drm_exec exec;
 
+	/* KMS without an IOMMU: there is no VM and never was a VMA. */
+	if (!priv->kms->vm)
+		return;
+
 	msm_gem_lock_vm_and_obj(&exec, obj, priv->kms->vm);
 	put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
 	drm_exec_fini(&exec);     /* drop locks */
@@ -187,6 +192,79 @@ static void update_lru(struct drm_gem_object *obj)
 	mutex_unlock(&dev->gem_lru_mutex);
 }
 
+/*
+ * KMS without an IOMMU (msm.kms_no_iommu=1): the display controller is handed
+ * physical addresses, so whatever it scans out must be one physically
+ * contiguous block below 4 GiB.  Scanout buffers allocated on such a device
+ * (dumb buffers, the fbdev buffer) therefore come from the DMA allocator, i.e.
+ * CMA, instead of shmem.  Everything else (mmap, vmap, dma-buf export) keeps
+ * working from the page array as usual.
+ */
+static bool needs_contig_pages(struct drm_gem_object *obj)
+{
+#ifdef CONFIG_DRM_MSM_KMS
+	struct msm_drm_private *priv = obj->dev->dev_private;
+
+	return priv->kms && priv->kms->phys_scanout &&
+		(to_msm_bo(obj)->flags & MSM_BO_SCANOUT);
+#else
+	return false;
+#endif
+}
+
+static struct page **get_pages_contig(struct drm_gem_object *obj)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	struct device *dev = obj->dev->dev;
+	size_t i, npages = obj->size >> PAGE_SHIFT;
+	struct page **p;
+	unsigned long pfn;
+	dma_addr_t dma;
+	void *cookie;
+
+	p = kvmalloc_array(npages, sizeof(*p), GFP_KERNEL);
+	if (!p)
+		return ERR_PTR(-ENOMEM);
+
+	cookie = dma_alloc_attrs(dev, obj->size, &dma, GFP_KERNEL | __GFP_NOWARN,
+				 DMA_ATTR_NO_KERNEL_MAPPING);
+	if (!cookie) {
+		DRM_DEV_ERROR(dev, "no contiguous memory for a %zu byte scanout buffer (raise cma=)\n",
+			      obj->size);
+		kvfree(p);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	pfn = PHYS_PFN(dma_to_phys(dev, dma));
+	for (i = 0; i < npages; i++)
+		p[i] = pfn_to_page(pfn + i);
+
+	/*
+	 * DMA_ATTR_NO_KERNEL_MAPPING memory is not cleared by the allocator.
+	 * Clear it through the cached linear map, then clean those lines out
+	 * to memory: the buffer is later written through a write-combined
+	 * vmap and read by the (non-coherent) display engine, and dirty zero
+	 * lines evicted from the cache afterwards would wipe the picture.
+	 */
+	memset(page_address(p[0]), 0, obj->size);
+	dma_sync_single_for_device(dev, dma, obj->size, DMA_BIDIRECTIONAL);
+
+	msm_obj->contig_cookie = cookie;
+	msm_obj->contig_dma = dma;
+
+	return p;
+}
+
+static void put_pages_contig(struct drm_gem_object *obj)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+
+	dma_free_attrs(obj->dev->dev, obj->size, msm_obj->contig_cookie,
+		       msm_obj->contig_dma, DMA_ATTR_NO_KERNEL_MAPPING);
+	msm_obj->contig_cookie = NULL;
+	kvfree(msm_obj->pages);
+}
+
 static struct page **get_pages(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
@@ -201,7 +279,10 @@ static struct page **get_pages(struct drm_gem_object *obj)
 		struct page **p;
 		size_t npages = obj->size >> PAGE_SHIFT;
 
-		p = drm_gem_get_pages(obj);
+		if (needs_contig_pages(obj))
+			p = get_pages_contig(obj);
+		else
+			p = drm_gem_get_pages(obj);
 
 		if (IS_ERR(p)) {
 			DRM_DEV_ERROR(dev->dev, "could not get pages: %ld\n",
@@ -225,7 +306,7 @@ static struct page **get_pages(struct drm_gem_object *obj)
 		/* For non-cached buffers, ensure the new pages are clean
 		 * because display controller, GPU, etc. are not coherent:
 		 */
-		if (msm_obj->flags & MSM_BO_WC)
+		if ((msm_obj->flags & MSM_BO_WC) || msm_obj->contig_cookie)
 			sync_for_device(msm_obj);
 
 		update_lru(obj);
@@ -251,7 +332,7 @@ static void put_pages(struct drm_gem_object *obj)
 			 * pages are clean because display controller,
 			 * GPU, etc. are not coherent:
 			 */
-			if (msm_obj->flags & MSM_BO_WC)
+			if ((msm_obj->flags & MSM_BO_WC) || msm_obj->contig_cookie)
 				sync_for_cpu(msm_obj);
 
 			sg_free_table(msm_obj->sgt);
@@ -261,7 +342,10 @@ static void put_pages(struct drm_gem_object *obj)
 
 		update_device_mem(obj->dev->dev_private, -obj->size);
 
-		drm_gem_put_pages(obj, msm_obj->pages, true, false);
+		if (msm_obj->contig_cookie)
+			put_pages_contig(obj);
+		else
+			drm_gem_put_pages(obj, msm_obj->pages, true, false);
 
 		msm_obj->pages = NULL;
 		update_lru(obj);
@@ -590,10 +674,56 @@ int msm_gem_get_and_pin_iova_range(struct drm_gem_object *obj,
 	return ret;
 }
 
+/*
+ * KMS without an IOMMU: "pinning" is pinning the pages, and the address the
+ * display controller gets is the physical address of the first one.  Works
+ * for our own contiguous scanout buffers and for imported buffers that happen
+ * to be contiguous (e.g. from a CMA dma-heap); anything else is refused,
+ * because the hardware would scan out whatever follows the first page.
+ */
+static int get_and_pin_phys(struct drm_gem_object *obj, uint64_t *iova)
+{
+	size_t i, npages = obj->size >> PAGE_SHIFT;
+	struct page **p;
+	phys_addr_t phys;
+	int ret = 0;
+
+	msm_gem_lock(obj);
+
+	ret = msm_gem_pin_pages_locked(obj);
+	if (ret)
+		goto out;
+	p = to_msm_bo(obj)->pages;
+
+	for (i = 1; i < npages; i++) {
+		if (page_to_pfn(p[i]) != page_to_pfn(p[0]) + i)
+			break;
+	}
+
+	phys = page_to_phys(p[0]);
+	if (i < npages || (u64)phys + obj->size > SZ_4G) {
+		DRM_DEV_ERROR_RATELIMITED(obj->dev->dev,
+			"no IOMMU: cannot scan out a buffer that is %s (%s, %zu bytes)\n",
+			i < npages ? "not physically contiguous" : "above 4 GiB",
+			drm_gem_is_imported(obj) ? "imported" : "own", obj->size);
+		msm_gem_unpin_locked(obj);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	*iova = phys;
+out:
+	msm_gem_unlock(obj);
+	return ret;
+}
+
 /* get iova and pin it. Should have a matching put */
 int msm_gem_get_and_pin_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 			     uint64_t *iova)
 {
+	if (!vm)
+		return get_and_pin_phys(obj, iova);
+
 	return msm_gem_get_and_pin_iova_range(obj, vm, iova, 0, U64_MAX);
 }
 
@@ -686,6 +816,14 @@ void msm_gem_unpin_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm)
 	struct drm_gpuva *vma;
 	struct drm_exec exec;
 
+	if (!vm) {
+		/* Counterpart of get_and_pin_phys() */
+		msm_gem_lock(obj);
+		msm_gem_unpin_locked(obj);
+		msm_gem_unlock(obj);
+		return;
+	}
+
 	msm_gem_lock_vm_and_obj(&exec, obj, vm);
 	vma = lookup_vma(obj, vm);
 	if (vma) {
@@ -724,6 +862,16 @@ int msm_gem_dumb_create(struct drm_file *file, struct drm_device *dev,
 	ret = drm_mode_size_dumb(dev, args, pitch_align, 0);
 	if (ret)
 		return ret;
+
+	/*
+	 * Mesa's freedreno lays out linear a6xx images with the height
+	 * rounded up (to 4 rows), and rejects an imported buffer that is
+	 * smaller than that layout. With a separate display device (kmsro,
+	 * msm.separate_gpu_kms) every scanout buffer is such an import, so
+	 * a mode like 1680x1050 (1050 rows, size not page-rounded far enough)
+	 * cannot be rendered to at all. Leave room for 16-row alignment.
+	 */
+	args->size = PAGE_ALIGN((u64)args->pitch * round_up(args->height, 16));
 
 	return msm_gem_new_handle(dev, file, args->size,
 			MSM_BO_SCANOUT | MSM_BO_WC, &args->handle, "dumb");

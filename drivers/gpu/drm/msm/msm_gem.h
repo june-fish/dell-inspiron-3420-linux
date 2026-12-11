@@ -236,6 +236,16 @@ struct msm_gem_object {
 	int pin_count;
 
 	/**
+	 * @contig_cookie: dma_alloc_attrs() cookie when the backing pages are
+	 * one physically contiguous allocation instead of shmem pages (scanout
+	 * buffers of a KMS device without an IOMMU), NULL otherwise.
+	 */
+	void *contig_cookie;
+
+	/** @contig_dma: DMA address that goes with @contig_cookie */
+	dma_addr_t contig_dma;
+
+	/**
 	 * @vma_ref: Reference count of VMA users.
 	 *
 	 * With the vm_bo/vma holding a reference to the GEM object, we'd
@@ -402,7 +412,12 @@ msm_gem_assert_locked(struct drm_gem_object *obj)
 /* imported/exported objects are not purgeable: */
 static inline bool is_unpurgeable(struct msm_gem_object *msm_obj)
 {
-	return drm_gem_is_imported(&msm_obj->base) || msm_obj->pin_count;
+	/*
+	 * Contiguous backing is not shmem: evicting it would not swap the
+	 * contents out, it would lose them.
+	 */
+	return drm_gem_is_imported(&msm_obj->base) || msm_obj->pin_count ||
+		msm_obj->contig_cookie;
 }
 
 static inline bool is_purgeable(struct msm_gem_object *msm_obj)
