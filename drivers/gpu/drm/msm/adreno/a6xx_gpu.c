@@ -16,6 +16,25 @@
 
 #define GPU_PAS_ID 13
 
+/*
+ * Bring-up knobs (dellimg): override pieces of the UBWC/"NC mode" setup.
+ * -1 keeps the value derived from the platform's UBWC config. Writable at
+ * runtime; they take effect the next time the GPU is powered up
+ * (a6xx_hw_init() runs after every runtime resume).
+ */
+static int ubwc_hbb = -1;
+module_param_named(a6xx_ubwc_hbb, ubwc_hbb, int, 0600);
+MODULE_PARM_DESC(a6xx_ubwc_hbb, "Override the highest bank bit programmed into the GPU (13..18, -1 = platform value)");
+static int ubwc_macrotile = -1;
+module_param_named(a6xx_ubwc_macrotile, ubwc_macrotile, int, 0600);
+MODULE_PARM_DESC(a6xx_ubwc_macrotile, "Override RBBM_NC_MODE_CNTL macrotile mode (0/1, -1 = platform value)");
+static int ubwc_amsbc = -1;
+module_param_named(a6xx_ubwc_amsbc, ubwc_amsbc, int, 0600);
+MODULE_PARM_DESC(a6xx_ubwc_amsbc, "Override AMSBC enable (0/1, -1 = platform value)");
+static int ubwc_min_acc_len = -1;
+module_param_named(a6xx_ubwc_min_acc_len, ubwc_min_acc_len, int, 0600);
+MODULE_PARM_DESC(a6xx_ubwc_min_acc_len, "Override min access length (0 = 32 bytes, 1 = 64 bytes, -1 = platform value)");
+
 static u64 a6xx_gmu_get_timestamp(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -770,6 +789,21 @@ static void a6xx_set_ubwc_config(struct msm_gpu *gpu)
 
 	min_acc_len_64b = qcom_ubwc_min_acc_length_64b(cfg);
 
+	if (ubwc_hbb >= 13 && ubwc_hbb <= 18) {
+		hbb = ubwc_hbb - 13;
+		hbb_hi = hbb >> 2;
+		hbb_lo = hbb & 3;
+	}
+	if (ubwc_amsbc >= 0)
+		amsbc = ubwc_amsbc;
+	if (ubwc_min_acc_len >= 0)
+		min_acc_len_64b = ubwc_min_acc_len;
+	if (ubwc_hbb >= 0 || ubwc_macrotile >= 0 || ubwc_amsbc >= 0 ||
+	    ubwc_min_acc_len >= 0)
+		dev_info_once(&gpu->pdev->dev,
+			      "UBWC overrides: hbb %d macrotile %d amsbc %d min_acc_len %d\n",
+			      ubwc_hbb, ubwc_macrotile, ubwc_amsbc, ubwc_min_acc_len);
+
 	gpu_write(gpu, REG_A6XX_RB_NC_MODE_CNTL,
 		  level2_swizzling_dis << 12 |
 		  rgb565_predicator << 11 |
@@ -803,6 +837,7 @@ static void a6xx_set_ubwc_config(struct msm_gpu *gpu)
 		  min_acc_len_64b << 23 | hbb_lo << 21);
 
 	gpu_write(gpu, REG_A6XX_RBBM_NC_MODE_CNTL,
+		  ubwc_macrotile >= 0 ? !!ubwc_macrotile :
 		  qcom_ubwc_macrotile_mode(cfg));
 }
 
