@@ -695,12 +695,39 @@ static int get_and_pin_phys(struct drm_gem_object *obj, uint64_t *iova)
 		goto out;
 	p = to_msm_bo(obj)->pages;
 
-	for (i = 1; i < npages; i++) {
-		if (page_to_pfn(p[i]) != page_to_pfn(p[0]) + i)
-			break;
+	if (p) {
+		for (i = 1; i < npages; i++) {
+			if (page_to_pfn(p[i]) != page_to_pfn(p[0]) + i)
+				break;
+		}
+		phys = page_to_phys(p[0]);
+	} else {
+		/*
+		 * Imported dma-bufs have no page array since "drm/msm/gem:
+		 * Stop calling get_pages() for imported dma-bufs" (7.4); walk
+		 * the exporter's sg table instead.  (Without this the greeter's
+		 * first atomic commit oopsed here on every 7.4 boot.)
+		 */
+		struct sg_table *sgt = to_msm_bo(obj)->sgt;
+		struct scatterlist *sg;
+		size_t covered = 0;
+		unsigned int n;
+
+		if (!sgt || !sgt->sgl || !sg_page(sgt->sgl)) {
+			msm_gem_unpin_locked(obj);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		phys = sg_phys(sgt->sgl);
+		for_each_sgtable_sg(sgt, sg, n) {
+			if (!sg_page(sg) || sg_phys(sg) != phys + covered)
+				break;
+			covered += sg->length;
+		}
+		i = min_t(size_t, covered >> PAGE_SHIFT, npages);
 	}
 
-	phys = page_to_phys(p[0]);
 	if (i < npages || (u64)phys + obj->size > SZ_4G) {
 		DRM_DEV_ERROR_RATELIMITED(obj->dev->dev,
 			"no IOMMU: cannot scan out a buffer that is %s (%s, %zu bytes)\n",
