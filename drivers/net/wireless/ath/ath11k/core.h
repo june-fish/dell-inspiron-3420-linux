@@ -1043,6 +1043,8 @@ struct ath11k_base {
 	/* To synchronize 11d scan vdev id */
 	struct mutex vdev_id_11d_lock;
 	struct timer_list mon_reap_timer;
+	/* consecutive empty services of the monitor status ring, for back-off */
+	u8 mon_reap_idle;
 
 	struct completion htc_suspend;
 
