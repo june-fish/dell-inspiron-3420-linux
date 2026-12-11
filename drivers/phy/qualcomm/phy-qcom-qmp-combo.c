@@ -4406,16 +4406,15 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	ret = readl_poll_timeout(status, val, !(val & PHYSTATUS), 200,
 			PHY_INIT_COMPLETE_TIMEOUT);
 	if (ret) {
+		/*
+		 * The pipe clock belongs to qmp_combo_com_init(); the caller's
+		 * qmp_combo_com_exit() releases it.
+		 */
 		dev_err(qmp->dev, "phy initialization timed-out\n");
-		goto err_disable_pipe_clk;
+		return ret;
 	}
 
 	return 0;
-
-err_disable_pipe_clk:
-	clk_disable_unprepare(qmp->pipe_clk);
-
-	return ret;
 }
 
 static int qmp_combo_usb_power_off(struct phy *phy)
@@ -4758,9 +4757,39 @@ static int __maybe_unused qmp_combo_runtime_resume(struct device *dev)
 	return 0;
 }
 
+/*
+ * On some firmware the PHY's common block does not keep its state across
+ * system sleep (Dell Inspiron 14 3420, sc8180x: after s2idle with the DP side
+ * holding the PHY initialised, the USB side's init timed out every time, and
+ * the Type-C orientation written at init was the obvious casualty). Program
+ * it again, the way the orientation switch does.
+ */
+static int __maybe_unused qmp_combo_resume(struct device *dev)
+{
+	struct qmp_combo *qmp = dev_get_drvdata(dev);
+	const struct qmp_phy_cfg *cfg = qmp->cfg;
+
+	mutex_lock(&qmp->phy_mutex);
+	if (qmp->init_count) {
+		if (qmp->usb_init_count)
+			qmp_combo_usb_power_off(qmp->usb_phy);
+		qmp_combo_com_exit(qmp, true);
+
+		qmp_combo_com_init(qmp, true);
+		if (qmp->usb_init_count)
+			qmp_combo_usb_power_on(qmp->usb_phy);
+		if (qmp->dp_init_count)
+			cfg->dp_aux_init(qmp);
+	}
+	mutex_unlock(&qmp->phy_mutex);
+
+	return 0;
+}
+
 static const struct dev_pm_ops qmp_combo_pm_ops = {
 	SET_RUNTIME_PM_OPS(qmp_combo_runtime_suspend,
 			   qmp_combo_runtime_resume, NULL)
+	SET_SYSTEM_SLEEP_PM_OPS(NULL, qmp_combo_resume)
 };
 
 static int qmp_combo_reset_init(struct qmp_combo *qmp)
