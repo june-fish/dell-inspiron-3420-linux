@@ -8,6 +8,7 @@
 #include "drm/msm_drm.h"
 #include "linux/file.h"
 #include "linux/sync_file.h"
+#include <linux/log2.h>
 
 #include "msm_drv.h"
 #include "msm_gem.h"
@@ -20,6 +21,18 @@
 static uint vm_log_shift = 0;
 MODULE_PARM_DESC(vm_log_shift, "Length of VM op log");
 module_param_named(vm_log_shift, vm_log_shift, uint, 0600);
+
+/*
+ * dellimg: alignment of the GPU addresses the kernel hands out in managed
+ * VMs (gallium freedreno gets its iovas from MSM_INFO_GET_IOVA). On the
+ * Adreno 680 a GMEM tile load makes the CCU read from the render target's
+ * base rounded down to 64 KiB; with page-aligned buffers that is below the
+ * buffer and faults whenever nothing is mapped there. 0x10000 keeps that
+ * read inside the buffer. Runtime-writable; affects new mappings only.
+ */
+static unsigned int gem_iova_align = PAGE_SIZE;
+module_param_named(gem_iova_align, gem_iova_align, uint, 0600);
+MODULE_PARM_DESC(gem_iova_align, "Alignment of kernel-allocated GPU addresses (power of two, at least PAGE_SIZE)");
 
 /**
  * struct msm_vm_map_op - create new pgtable mapping
@@ -388,8 +401,13 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
 	if (vm->managed) {
 		BUG_ON(offset != 0);
 		BUG_ON(!obj);  /* NULL mappings not valid for kernel managed VM */
+		u64 align = READ_ONCE(gem_iova_align);
+
+		if (align < PAGE_SIZE || !is_power_of_2(align))
+			align = PAGE_SIZE;
+
 		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
-						obj->size, PAGE_SIZE, 0,
+						obj->size, align, 0,
 						range_start, range_end, 0);
 
 		if (ret)
