@@ -4768,6 +4768,19 @@ static int __maybe_unused qmp_combo_resume(struct device *dev)
 {
 	struct qmp_combo *qmp = dev_get_drvdata(dev);
 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+	int ret;
+
+	/*
+	 * The PHY may have been runtime suspended (clocks gated, still
+	 * initialised) when the system went to sleep. Runtime PM is enabled
+	 * again by now: resume it for the re-init, which touches its registers
+	 * and cycles its clocks, and let it suspend again afterwards.
+	 */
+	ret = pm_runtime_get_sync(dev);
+	if (ret < 0 && ret != -EACCES) {
+		pm_runtime_put_noidle(dev);
+		return ret;
+	}
 
 	mutex_lock(&qmp->phy_mutex);
 	if (qmp->init_count) {
@@ -4782,6 +4795,8 @@ static int __maybe_unused qmp_combo_resume(struct device *dev)
 			cfg->dp_aux_init(qmp);
 	}
 	mutex_unlock(&qmp->phy_mutex);
+
+	pm_runtime_put(dev);
 
 	return 0;
 }
