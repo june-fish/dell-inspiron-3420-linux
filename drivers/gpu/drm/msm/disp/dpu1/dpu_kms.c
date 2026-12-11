@@ -402,7 +402,15 @@ static const struct drm_private_state_funcs dpu_kms_global_state_funcs = {
 
 static void dpu_kms_global_obj_fini(struct dpu_kms *dpu_kms)
 {
+	/*
+	 * Reached twice when dpu_kms_hw_init() fails: once from its own
+	 * error path and again from dpu_kms_destroy().
+	 */
+	if (!dpu_kms->global_state.funcs)
+		return;
+
 	drm_atomic_private_obj_fini(&dpu_kms->global_state);
+	dpu_kms->global_state.funcs = NULL;
 }
 
 static int dpu_kms_parse_data_bus_icc_path(struct dpu_kms *dpu_kms)
