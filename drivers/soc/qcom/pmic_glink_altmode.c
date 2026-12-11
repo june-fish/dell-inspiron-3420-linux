@@ -137,6 +137,7 @@ struct pmic_glink_altmode {
 	struct pmic_glink_client *client;
 
 	struct work_struct enable_work;
+	bool pan_en_resent;
 
 	struct pmic_glink_altmode_port ports[PMIC_GLINK_MAX_PORTS];
 };
@@ -438,17 +439,29 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 	hpd_state = FIELD_GET(SC8180X_HPD_STATE_MASK, notification);
 	hpd_irq = FIELD_GET(SC8180X_HPD_IRQ_MASK, notification);
 
-	svid = mux == 2 ? USB_TYPEC_DP_SID : 0;
+	svid = (mux == MUX_CTRL_STATE_DP4LN || mux == MUX_CTRL_STATE_USB3_DP) ?
+	       USB_TYPEC_DP_SID : 0;
 
 	if (port >= ARRAY_SIZE(altmode->ports) || !altmode->ports[port].altmode) {
 		dev_dbg(altmode->dev, "notification on undefined port %d\n", port);
+		/*
+		 * Some sc8180x firmware ignores the PAN_EN sent when the service
+		 * comes up (too early) and only sends these port-less (0x80)
+		 * updates; ask again, once, now that the service is running.
+		 */
+		if (!altmode->pan_en_resent) {
+			altmode->pan_en_resent = true;
+			schedule_work(&altmode->enable_work);
+		}
 		return;
 	}
 
 	alt_port = &altmode->ports[port];
 	alt_port->orientation = pmic_glink_altmode_orientation(orientation);
 	alt_port->svid = svid;
-	alt_port->mode = mode;
+	alt_port->mux_ctrl = mux;
+	/* As in the sc8280xp message, DPAM_HPD_A (1) is pin assignment A. */
+	alt_port->mode = mode >= DPAM_HPD_A ? mode - DPAM_HPD_A : mode;
 	alt_port->hpd_state = hpd_state;
 	alt_port->hpd_irq = hpd_irq;
 	queue_work(system_freezable_wq, &alt_port->work);
@@ -559,6 +572,8 @@ static void pmic_glink_altmode_pdr_notify(void *priv, int state)
 
 	if (state == SERVREG_SERVICE_STATE_UP)
 		schedule_work(&altmode->enable_work);
+	else
+		altmode->pan_en_resent = false;
 }
 
 static const struct of_device_id pmic_glink_altmode_of_quirks[] = {
