@@ -155,6 +155,12 @@ struct msm_kms {
 	/* mapper-id used to request GEM buffer mapped for scanout: */
 	struct drm_gpuvm *vm;
 
+	/*
+	 * No IOMMU (msm.kms_no_iommu=1): @vm is NULL and the hardware is given
+	 * physical addresses of contiguous buffers, see msm_gem.c.
+	 */
+	bool phys_scanout;
+
 	/* disp snapshot support */
 	struct kthread_worker *dump_worker;
 	struct kthread_work dump_work;
