@@ -894,14 +894,23 @@ static const struct rpmh_vreg_hw_data pmic4_lvs = {
 	/* LVS hardware does not support voltage or mode configuration. */
 };
 
+/*
+ * dellimg: 4 mV steps instead of the PLDO's real 8 mV. The VRM request
+ * carries millivolts and the PMIC rounds up to its own grid. Windows votes
+ * LDO4_C (touchscreen VDD) of the Dell Inspiron 14 3420 (sc8180xp) at
+ * 3.300 V, which is not on the 8 mV grid; a 3.296-3.304 V request was never
+ * acknowledged by the AOP and wedged both active TCSes (2026-12-11). This
+ * lets a device tree ask for exactly 3.300 V to test whether the AOP only
+ * takes the value its configuration names.
+ */
 static const struct rpmh_vreg_hw_data pmic5_pldo = {
 	.regulator_type = VRM,
 	.ops = &rpmh_regulator_vrm_drms_ops,
 	.voltage_ranges = (struct linear_range[]) {
-		REGULATOR_LINEAR_RANGE(1504000, 0, 255, 8000),
+		REGULATOR_LINEAR_RANGE(1504000, 0, 510, 4000),
 	},
 	.n_linear_ranges = 1,
-	.n_voltages = 256,
+	.n_voltages = 511,
 	.hpm_min_load_uA = 10000,
 	.pmic_mode_map = pmic_mode_map_pmic5_ldo,
 	.of_map_mode = rpmh_regulator_pmic4_ldo_of_map_mode,
