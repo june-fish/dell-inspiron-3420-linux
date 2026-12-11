@@ -403,7 +403,15 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
 		BUG_ON(!obj);  /* NULL mappings not valid for kernel managed VM */
 		u64 align = READ_ONCE(gem_iova_align);
 
-		if (align < PAGE_SIZE || !is_power_of_2(align))
+		/*
+		 * Only for unconstrained allocations.  The GMU asks for exact
+		 * address ranges (a6xx_gmu_memory_alloc()), and a range that
+		 * is not 64 KiB-aligned then has no room: with the parameter
+		 * on the kernel command line a6xx_gmu_init() failed and the
+		 * error path hit a BUG (2026-12-11).
+		 */
+		if (align < PAGE_SIZE || !is_power_of_2(align) ||
+		    range_start != 0 || range_end != U64_MAX)
 			align = PAGE_SIZE;
 
 		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
