@@ -74,7 +74,7 @@ $defs:
                 cci_i2c, cci_timer0, cci_timer1, cci_timer2, cci_timer3,
                 cci_timer4, cci_timer5, cci_timer6, cci_timer7, cci_timer8,
                 cci_timer9, cri_trng, dbg_out, ddr_bist, ddr_pxi, debug_hot,
-                dp_hot, edp_hot, edp_lcd, emac_phy, emac_pps, gcc_gp1, gcc_gp2,
+                dp_hot, edp_hot, edp_lcd, egpio, emac_phy, emac_pps, gcc_gp1, gcc_gp2,
                 gcc_gp3, gcc_gp4, gcc_gp5, gpio, gps, grfc, hs1_mi2s, hs2_mi2s,
                 hs3_mi2s, jitter_bist, lpass_slimbus, m_voc, mdp_vsync,
                 mdp_vsync0, mdp_vsync1, mdp_vsync2, mdp_vsync3, mdp_vsync4,

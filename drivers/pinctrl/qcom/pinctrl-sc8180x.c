@@ -38,7 +38,8 @@ static const struct tile_info sc8180x_tile_info[] = {
 };
 
 #define REG_SIZE 0x1000
-#define PINGROUP_OFFSET(id, _tile, offset, f1, f2, f3, f4, f5, f6, f7, f8, f9)	\
+#define __PINGROUP(id, _tile, offset, _egpio_enable, _egpio_present,	\
+		   f1, f2, f3, f4, f5, f6, f7, f8, f9, f10)		\
 	{						\
 		.grp = PINCTRL_PINGROUP("gpio" #id, 	\
 			gpio##id##_pins, 		\
@@ -53,9 +54,10 @@ static const struct tile_info sc8180x_tile_info[] = {
 			msm_mux_##f6,			\
 			msm_mux_##f7,			\
 			msm_mux_##f8,			\
-			msm_mux_##f9			\
+			msm_mux_##f9,			\
+			msm_mux_##f10			\
 		},					\
-		.nfuncs = 10,				\
+		.nfuncs = 11,				\
 		.ctl_reg = REG_SIZE * id + offset,	\
 		.io_reg = REG_SIZE * id + 0x4 + offset,	\
 		.intr_cfg_reg = REG_SIZE * id + 0x8 + offset,	\
@@ -67,6 +69,8 @@ static const struct tile_info sc8180x_tile_info[] = {
 		.oe_bit = 9,				\
 		.in_bit = 0,				\
 		.out_bit = 1,				\
+		.egpio_enable = _egpio_enable,		\
+		.egpio_present = _egpio_present,	\
 		.intr_enable_bit = 0,			\
 		.intr_status_bit = 0,			\
 		.intr_target_bit = 5,			\
@@ -77,8 +81,23 @@ static const struct tile_info sc8180x_tile_info[] = {
 		.intr_detection_width = 2,		\
 	}
 
+#define PINGROUP_OFFSET(id, _tile, offset, f1, f2, f3, f4, f5, f6, f7, f8, f9)	\
+	__PINGROUP(id, _tile, offset, 0, 0, f1, f2, f3, f4, f5, f6, f7, f8, f9, _)
+
 #define PINGROUP(id, _tile, f1, f2, f3, f4, f5, f6, f7, f8, f9)	\
 	PINGROUP_OFFSET(id, _tile, 0x0, f1, f2, f3, f4, f5, f6, f7, f8, f9)
+
+/*
+ * GPIOs 155-174 can be handed to another subsystem ("eGPIO"): bit 11 of
+ * their control register reads as set, and the pad follows this TLMM only
+ * while bit 12 is set. Firmware leaves bit 12 clear on the pins it does not
+ * use itself, and writes to such a pin then change the registers but not
+ * the pad. Any other function claims the pin; the virtual function "egpio"
+ * (slot 10, which no real mux value uses) gives it away again.
+ */
+#define EGPIO_FUNC 10
+#define EGPIO_PINGROUP(id, _tile, f1, f2, f3, f4, f5, f6, f7, f8, f9)	\
+	__PINGROUP(id, _tile, 0x0, 12, 11, f1, f2, f3, f4, f5, f6, f7, f8, f9, egpio)
 
 #define SDC_QDSD_PINGROUP(pg_name, ctl, pull, drv)	\
 	{						\
@@ -559,6 +578,7 @@ enum sc8180x_functions {
 	msm_mux_dp_hot,
 	msm_mux_edp_hot,
 	msm_mux_edp_lcd,
+	msm_mux_egpio,
 	msm_mux_emac_phy,
 	msm_mux_emac_pps,
 	msm_mux_gcc_gp1,
@@ -790,6 +810,13 @@ static const char * const debug_hot_groups[] = {
 
 static const char * const dp_hot_groups[] = {
 	"gpio189",
+};
+
+static const char * const egpio_groups[] = {
+	"gpio155", "gpio156", "gpio157", "gpio158", "gpio159", "gpio160",
+	"gpio161", "gpio162", "gpio163", "gpio164", "gpio165", "gpio166",
+	"gpio167", "gpio168", "gpio169", "gpio170", "gpio171", "gpio172",
+	"gpio173", "gpio174",
 };
 
 static const char * const edp_hot_groups[] = {
@@ -1262,6 +1289,7 @@ static const struct pinfunction sc8180x_functions[] = {
 	MSM_PIN_FUNCTION(dp_hot),
 	MSM_PIN_FUNCTION(edp_hot),
 	MSM_PIN_FUNCTION(edp_lcd),
+	MSM_PIN_FUNCTION(egpio),
 	MSM_PIN_FUNCTION(emac_phy),
 	MSM_PIN_FUNCTION(emac_pps),
 	MSM_PIN_FUNCTION(gcc_gp1),
@@ -1520,26 +1548,26 @@ static const struct msm_pingroup sc8180x_groups[] = {
 	[152] = PINGROUP(152, WEST, lpass_slimbus, spkr_i2s, _, phase_flag, _, _, _, _, _),
 	[153] = PINGROUP(153, WEST, btfm_slimbus, _, _, _, _, _, _, _, _),
 	[154] = PINGROUP(154, WEST, btfm_slimbus, _, _, _, _, _, _, _, _),
-	[155] = PINGROUP(155, WEST, hs1_mi2s, _, phase_flag, _, _, _, _, _, _),
-	[156] = PINGROUP(156, WEST, hs1_mi2s, _, phase_flag, _, _, _, _, _, _),
-	[157] = PINGROUP(157, WEST, hs1_mi2s, _, phase_flag, _, _, _, _, _, _),
-	[158] = PINGROUP(158, WEST, hs1_mi2s, _, phase_flag, _, _, _, _, _, _),
-	[159] = PINGROUP(159, WEST, hs1_mi2s, cri_trng, _, phase_flag, _, _, _, _, _),
-	[160] = PINGROUP(160, WEST, hs2_mi2s, cri_trng, _, phase_flag, _, _, _, _, _),
-	[161] = PINGROUP(161, WEST, hs2_mi2s, qspi1, cri_trng, _, phase_flag, _, _, _, _),
-	[162] = PINGROUP(162, WEST, hs2_mi2s, qspi1, sp_cmu, _, phase_flag, _, _, _, _),
-	[163] = PINGROUP(163, WEST, hs2_mi2s, qspi1_clk, prng_rosc, _, phase_flag, _, _, _, _),
-	[164] = PINGROUP(164, WEST, hs2_mi2s, qspi1_cs, _, phase_flag, _, _, _, _, _),
-	[165] = PINGROUP(165, WEST, hs3_mi2s, _, phase_flag, _, _, _, _, _, _),
-	[166] = PINGROUP(166, WEST, hs3_mi2s, _, phase_flag, _, _, _, _, _, _),
-	[167] = PINGROUP(167, WEST, hs3_mi2s, _, phase_flag, _, _, _, _, _, _),
-	[168] = PINGROUP(168, WEST, hs3_mi2s, _, phase_flag, _, _, _, _, _, _),
-	[169] = PINGROUP(169, SOUTH, _, _, _, _, _, _, _, _, _),
-	[170] = PINGROUP(170, SOUTH, _, _, _, _, _, _, _, _, _),
-	[171] = PINGROUP(171, SOUTH, _, _, _, _, _, _, _, _, _),
-	[172] = PINGROUP(172, SOUTH, _, _, _, _, _, _, _, _, _),
-	[173] = PINGROUP(173, SOUTH, _, _, _, _, _, _, _, _, _),
-	[174] = PINGROUP(174, SOUTH, _, _, _, _, _, _, _, _, _),
+	[155] = EGPIO_PINGROUP(155, WEST, hs1_mi2s, _, phase_flag, _, _, _, _, _, _),
+	[156] = EGPIO_PINGROUP(156, WEST, hs1_mi2s, _, phase_flag, _, _, _, _, _, _),
+	[157] = EGPIO_PINGROUP(157, WEST, hs1_mi2s, _, phase_flag, _, _, _, _, _, _),
+	[158] = EGPIO_PINGROUP(158, WEST, hs1_mi2s, _, phase_flag, _, _, _, _, _, _),
+	[159] = EGPIO_PINGROUP(159, WEST, hs1_mi2s, cri_trng, _, phase_flag, _, _, _, _, _),
+	[160] = EGPIO_PINGROUP(160, WEST, hs2_mi2s, cri_trng, _, phase_flag, _, _, _, _, _),
+	[161] = EGPIO_PINGROUP(161, WEST, hs2_mi2s, qspi1, cri_trng, _, phase_flag, _, _, _, _),
+	[162] = EGPIO_PINGROUP(162, WEST, hs2_mi2s, qspi1, sp_cmu, _, phase_flag, _, _, _, _),
+	[163] = EGPIO_PINGROUP(163, WEST, hs2_mi2s, qspi1_clk, prng_rosc, _, phase_flag, _, _, _, _),
+	[164] = EGPIO_PINGROUP(164, WEST, hs2_mi2s, qspi1_cs, _, phase_flag, _, _, _, _, _),
+	[165] = EGPIO_PINGROUP(165, WEST, hs3_mi2s, _, phase_flag, _, _, _, _, _, _),
+	[166] = EGPIO_PINGROUP(166, WEST, hs3_mi2s, _, phase_flag, _, _, _, _, _, _),
+	[167] = EGPIO_PINGROUP(167, WEST, hs3_mi2s, _, phase_flag, _, _, _, _, _, _),
+	[168] = EGPIO_PINGROUP(168, WEST, hs3_mi2s, _, phase_flag, _, _, _, _, _, _),
+	[169] = EGPIO_PINGROUP(169, SOUTH, _, _, _, _, _, _, _, _, _),
+	[170] = EGPIO_PINGROUP(170, SOUTH, _, _, _, _, _, _, _, _, _),
+	[171] = EGPIO_PINGROUP(171, SOUTH, _, _, _, _, _, _, _, _, _),
+	[172] = EGPIO_PINGROUP(172, SOUTH, _, _, _, _, _, _, _, _, _),
+	[173] = EGPIO_PINGROUP(173, SOUTH, _, _, _, _, _, _, _, _, _),
+	[174] = EGPIO_PINGROUP(174, SOUTH, _, _, _, _, _, _, _, _, _),
 	[175] = PINGROUP(175, SOUTH, pci_e2, _, _, _, _, _, _, _, _),
 	[176] = PINGROUP(176, SOUTH, pci_e2, cci_async, _, _, _, _, _, _, _),
 	[177] = PINGROUP_OFFSET(177, SOUTH, 0x1e000, _, _, _, _, _, _, _, _, _),
@@ -1595,6 +1623,7 @@ static struct msm_pinctrl_soc_data sc8180x_pinctrl = {
 	.groups = sc8180x_groups,
 	.ngroups = ARRAY_SIZE(sc8180x_groups),
 	.ngpios = 191,
+	.egpio_func = EGPIO_FUNC,
 	.wakeirq_map = sc8180x_pdc_map,
 	.nwakeirq_map = ARRAY_SIZE(sc8180x_pdc_map),
 	.wakeirq_dual_edge_errata = true,
