@@ -621,6 +621,14 @@ static int rpmh_regulator_determine_initial_mode(struct rpmh_vreg *vreg)
 	int ret, pmic_mode, mode;
 	int sts;
 
+	/*
+	 * dellimg: nothing is read back from an on/off-only VRM resource (see
+	 * rpmh_regulator_init_vreg()); as before read support existed, its
+	 * state is unknown until the first vote.
+	 */
+	if (vreg->hw_data == &rpmh_vrm_xob_class)
+		return 0;
+
 	ret = rpmh_read(vreg->dev, &cmd);
 	if (ret) {
 		dev_err(vreg->dev, "failed to read ENABLE status ret = %d\n", ret);
