@@ -5096,11 +5096,30 @@ static int qmp_combo_register_clocks(struct qmp_combo *qmp, struct device_node *
 }
 
 #if IS_ENABLED(CONFIG_TYPEC)
+/*
+ * Resume the PHY for a Type-C reconfiguration; pair with pm_runtime_put().
+ * With runtime PM disabled (system sleep transition) the PHY is left as it
+ * is, as before.
+ */
+static int qmp_combo_typec_pm_get(struct qmp_combo *qmp)
+{
+	int ret;
+
+	ret = pm_runtime_get_sync(qmp->dev);
+	if (ret < 0 && ret != -EACCES) {
+		pm_runtime_put_noidle(qmp->dev);
+		return ret;
+	}
+
+	return 0;
+}
+
 static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
 				      enum typec_orientation orientation)
 {
 	struct qmp_combo *qmp = typec_switch_get_drvdata(sw);
 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+	int ret;
 
 	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4) {
 		/* QMPPHY has no orientation handling in USB4 mode, don't cache the setting */
@@ -5111,20 +5130,33 @@ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
 	if (orientation == qmp->orientation || orientation == TYPEC_ORIENTATION_NONE)
 		return 0;
 
-	guard(mutex)(&qmp->phy_mutex);
-	qmp->orientation = orientation;
+	/*
+	 * The PHY may be runtime suspended (clocks off, autonomous mode) while
+	 * it stays initialized, e.g. under an idle host controller. The
+	 * re-init below touches its registers and rebalances the clocks, so
+	 * it must run on a resumed PHY.
+	 */
+	ret = qmp_combo_typec_pm_get(qmp);
+	if (ret)
+		return ret;
 
-	if (qmp->init_count) {
-		if (qmp->usb_init_count || qmp->usb4_init_count)
-			qmp_combo_usb_power_off(qmp->usb_phy);
-		qmp_combo_com_exit(qmp, true);
+	scoped_guard(mutex, &qmp->phy_mutex) {
+		qmp->orientation = orientation;
 
-		qmp_combo_com_init(qmp, true);
-		if (qmp->usb_init_count || qmp->usb4_init_count)
-			qmp_combo_usb_power_on(qmp->usb_phy);
-		if (qmp->dp_init_count)
-			cfg->dp_aux_init(qmp);
+		if (qmp->init_count) {
+			if (qmp->usb_init_count || qmp->usb4_init_count)
+				qmp_combo_usb_power_off(qmp->usb_phy);
+			qmp_combo_com_exit(qmp, true);
+
+			qmp_combo_com_init(qmp, true);
+			if (qmp->usb_init_count || qmp->usb4_init_count)
+				qmp_combo_usb_power_on(qmp->usb_phy);
+			if (qmp->dp_init_count)
+				cfg->dp_aux_init(qmp);
+		}
 	}
+
+	pm_runtime_put(qmp->dev);
 
 	return 0;
 }
@@ -5134,6 +5166,7 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	struct qmp_combo *qmp = typec_mux_get_drvdata(mux);
 	enum qmpphy_mode new_mode;
 	unsigned int svid;
+	int ret;
 
 	guard(mutex)(&qmp->phy_mutex);
 
@@ -5201,7 +5234,20 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	if (!qmp->init_count)
 		return 0;
 
-	return qmp_combo_reconfigure_phy(qmp, new_mode);
+	/*
+	 * As in qmp_combo_typec_switch_set(): reconfigure a resumed PHY. The
+	 * runtime PM callbacks do not take phy_mutex, so resuming under it is
+	 * fine.
+	 */
+	ret = qmp_combo_typec_pm_get(qmp);
+	if (ret)
+		return ret;
+
+	ret = qmp_combo_reconfigure_phy(qmp, new_mode);
+
+	pm_runtime_put(qmp->dev);
+
+	return ret;
 }
 
 static void qmp_combo_typec_switch_unregister(void *data)
