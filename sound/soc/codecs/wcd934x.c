@@ -12,6 +12,7 @@
 #include <linux/mutex.h>
 #include <linux/of_clk.h>
 #include <linux/of.h>
+#include <linux/gpio/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
@@ -523,6 +524,9 @@ struct wcd934x_codec {
 	struct device *dev;
 	struct clk_hw hw;
 	struct clk *extclk;
+	struct gpio_desc *us_euro_gpio;
+	bool us_euro_state;
+	bool mbhc_micb_mclk;
 	struct regmap *regmap;
 	struct regmap *if_regmap;
 	struct slim_device *sdev;
@@ -2450,13 +2454,23 @@ static int wcd934x_mbhc_request_micbias(struct snd_soc_component *component,
 	struct wcd934x_codec *wcd = dev_get_drvdata(component->dev);
 	int ret;
 
-	if (req == MICB_ENABLE)
+	/*
+	 * MBHC disables the bias from several places for one enable (plug
+	 * report, removal, detection end), so hold MCLK once per enable
+	 * rather than once per call: "ln_bb_clk2 already unprepared" WARN
+	 * on every plug removal otherwise.
+	 */
+	if (req == MICB_ENABLE && !wcd->mbhc_micb_mclk) {
 		__wcd934x_cdc_mclk_enable(wcd, true);
+		wcd->mbhc_micb_mclk = true;
+	}
 
 	ret = wcd934x_micbias_control(component, micb_num, req, false);
 
-	if (req == MICB_DISABLE)
+	if (req == MICB_DISABLE && wcd->mbhc_micb_mclk) {
 		__wcd934x_cdc_mclk_enable(wcd, false);
+		wcd->mbhc_micb_mclk = false;
+	}
 
 	return ret;
 }
@@ -5797,6 +5811,24 @@ static void wcd934x_put_device_action(void *data)
 	put_device(dev);
 }
 
+/*
+ * Ground/mic swap for 4-pole plugs whose sleeve/ring order does not match
+ * the jack ("US/EURO" switch, same as wcd938x). MBHC calls this when it
+ * finds a cross connection and retries the detection.
+ */
+static bool wcd934x_swap_gnd_mic(struct snd_soc_component *component)
+{
+	struct wcd934x_codec *wcd = dev_get_drvdata(component->dev);
+
+	if (!wcd->us_euro_gpio)
+		return false;
+
+	wcd->us_euro_state = !wcd->us_euro_state;
+	gpiod_set_value(wcd->us_euro_gpio, wcd->us_euro_state);
+
+	return true;
+}
+
 static int wcd934x_codec_parse_data(struct wcd934x_codec *wcd)
 {
 	struct device *dev = &wcd->sdev->dev;
@@ -5834,6 +5866,13 @@ static int wcd934x_codec_parse_data(struct wcd934x_codec *wcd)
 	cfg->hph_thr = 50;
 
 	wcd_dt_parse_mbhc_data(dev, cfg);
+
+	/* dev is the SLIMbus device, whose of_node is the codec node */
+	wcd->us_euro_gpio = devm_gpiod_get_optional(dev, "us-euro", GPIOD_OUT_LOW);
+	if (IS_ERR(wcd->us_euro_gpio))
+		return dev_err_probe(dev, PTR_ERR(wcd->us_euro_gpio),
+				     "us-euro swap GPIO\n");
+	cfg->swap_gnd_mic = wcd934x_swap_gnd_mic;
 
 	return 0;
 }
