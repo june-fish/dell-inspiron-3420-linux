@@ -481,6 +481,11 @@ static const struct regulator_ops rpmh_regulator_xob_ops = {
 	.is_enabled		= rpmh_regulator_is_enabled,
 };
 
+/* First aux-data byte of a cmd-db VRM entry that only takes enable votes. */
+#define RPMH_VRM_AUX_CLASS_XOB	2
+
+static const struct rpmh_vreg_hw_data rpmh_vrm_xob_class;
+
 /**
  * rpmh_regulator_init_vreg() - initialize all attributes of an rpmh-regulator
  * @vreg:		Pointer to the individual rpmh-regulator resource
@@ -539,14 +544,35 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	vreg->rdesc.supply_name = rpmh_data->supply_name;
 	vreg->hw_data = rpmh_data->hw_data;
 
+	/*
+	 * dellimg: cmd-db marks some VRM resources as on/off only: first aux
+	 * byte 2, the class of the LN_BB/RF clock buffers (alias "vrm.xob").
+	 * On the Dell Inspiron 14 3420 (sc8180xp) that is smpc8, ldoc1, ldoc8,
+	 * ldoe7, ldoe14 and ldoe15. Voltage and mode requests to such a
+	 * resource are never acknowledged and the boot stalls behind them, so
+	 * send it enable votes only; the voltage is whatever the firmware
+	 * configured and is taken from the DT constraints for reporting.
+	 */
+	if (vreg->hw_data->regulator_type == VRM) {
+		size_t aux_len = 0;
+		const u8 *aux = cmd_db_read_aux_data(rpmh_resource_name, &aux_len);
+
+		if (!IS_ERR(aux) && aux_len >= 1 &&
+		    aux[0] == RPMH_VRM_AUX_CLASS_XOB) {
+			dev_info(dev, "%pOFn: %s is an on/off-only RPMh resource\n",
+				 node, rpmh_resource_name);
+			vreg->hw_data = &rpmh_vrm_xob_class;
+		}
+	}
+
 	vreg->enabled = -EINVAL;
 	vreg->voltage_selector = -ENOTRECOVERABLE;
 	vreg->mode = REGULATOR_MODE_INVALID;
 
-	if (rpmh_data->hw_data->n_voltages) {
-		vreg->rdesc.linear_ranges = rpmh_data->hw_data->voltage_ranges;
-		vreg->rdesc.n_linear_ranges = rpmh_data->hw_data->n_linear_ranges;
-		vreg->rdesc.n_voltages = rpmh_data->hw_data->n_voltages;
+	if (vreg->hw_data->n_voltages) {
+		vreg->rdesc.linear_ranges = vreg->hw_data->voltage_ranges;
+		vreg->rdesc.n_linear_ranges = vreg->hw_data->n_linear_ranges;
+		vreg->rdesc.n_voltages = vreg->hw_data->n_voltages;
 	}
 
 	vreg->always_wait_for_ack = of_property_read_bool(node,
@@ -561,7 +587,7 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	if (!init_data)
 		return -ENOMEM;
 
-	if (rpmh_data->hw_data->regulator_type == XOB &&
+	if (vreg->hw_data->regulator_type == XOB &&
 	    init_data->constraints.min_uV &&
 	    init_data->constraints.min_uV == init_data->constraints.max_uV) {
 		vreg->rdesc.fixed_uV = init_data->constraints.min_uV;
@@ -594,6 +620,14 @@ static int rpmh_regulator_determine_initial_mode(struct rpmh_vreg *vreg)
 	};
 	int ret, pmic_mode, mode;
 	int sts;
+
+	/*
+	 * dellimg: nothing is read back from an on/off-only VRM resource (see
+	 * rpmh_regulator_init_vreg()); as before read support existed, its
+	 * state is unknown until the first vote.
+	 */
+	if (vreg->hw_data == &rpmh_vrm_xob_class)
+		return 0;
 
 	ret = rpmh_read(vreg->dev, &cmd);
 	if (ret) {
@@ -892,6 +926,16 @@ static const struct rpmh_vreg_hw_data pmic4_lvs = {
 	.regulator_type = XOB,
 	.ops = &rpmh_regulator_xob_ops,
 	/* LVS hardware does not support voltage or mode configuration. */
+};
+
+/*
+ * dellimg: a regulator that the platform's RPMh configuration exposes as an
+ * on/off-only (XOB class) VRM resource, whatever the PMIC hardware could do.
+ * See rpmh_regulator_init_vreg().
+ */
+static const struct rpmh_vreg_hw_data rpmh_vrm_xob_class = {
+	.regulator_type = XOB,
+	.ops = &rpmh_regulator_xob_ops,
 };
 
 /*
