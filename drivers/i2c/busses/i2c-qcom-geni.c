@@ -90,6 +90,16 @@ enum geni_i2c_err_code {
 #define GENI_SE_CLK_32MHZ	(32 * HZ_PER_MHZ)
 #define GENI_SE_CLK_19P2MHZ	19200000UL
 
+/*
+ * SE DMA needs a working IOMMU stream on platforms whose hypervisor owns the
+ * SMMU: on the Dell Inspiron 14 3420 (sc8180xp) booted without the apps SMMU,
+ * the first DMA-mode transfer (any message of 32 bytes or more) resets the
+ * machine, while FIFO mode works. Allow forcing FIFO mode for bring-up.
+ */
+static bool force_no_dma;
+module_param_named(no_dma, force_no_dma, bool, 0444);
+MODULE_PARM_DESC(no_dma, "Never use SE DMA mode; use the FIFO for all transfers");
+
 struct geni_i2c_desc {
 	bool no_dma_support;
 	unsigned int tx_fifo_depth;
@@ -1118,7 +1128,7 @@ static int geni_i2c_init(struct geni_i2c_dev *gi2c)
 		goto err;
 	}
 
-	if (gi2c->dev_data->no_dma_support) {
+	if (gi2c->dev_data->no_dma_support || force_no_dma) {
 		fifo_disable = false;
 		gi2c->no_dma = true;
 	} else {
