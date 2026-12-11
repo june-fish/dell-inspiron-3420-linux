@@ -341,6 +341,8 @@ struct qcom_battmgr {
 	 */
 	struct mutex lock;
 	unsigned long bat_changed_jiffies;
+	/* jiffies of the last status query; 0: ask the firmware again */
+	unsigned long status_jiffies;
 };
 
 static int qcom_battmgr_request(struct qcom_battmgr *battmgr, void *data, size_t len)
@@ -486,9 +488,22 @@ static int qcom_battmgr_bat_sc8280xp_update(struct qcom_battmgr *battmgr,
 		battmgr->info.valid = true;
 	}
 
-	ret = qcom_battmgr_update_status(battmgr);
-	if (ret < 0)
-		goto out_unlock;
+	/*
+	 * One status query answers every property. A reader that walks the
+	 * properties (UPower reads about twenty per refresh, the uevent file
+	 * all of them) would otherwise make one round trip to the ADSP, and
+	 * wake it, per property. Reuse a reply for half a second; charger and
+	 * charging-state notifications drop it at once.
+	 */
+	if (!battmgr->status_jiffies ||
+	    time_after(jiffies, battmgr->status_jiffies + HZ / 2)) {
+		ret = qcom_battmgr_update_status(battmgr);
+		if (ret < 0) {
+			battmgr->status_jiffies = 0;
+			goto out_unlock;
+		}
+		battmgr->status_jiffies = jiffies ?: 1;
+	}
 
 	if (psp == POWER_SUPPLY_PROP_TIME_TO_FULL_AVG) {
 		ret = qcom_battmgr_update_charge_time(battmgr);
@@ -1210,6 +1225,7 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		battmgr->info.valid = false;
 		fallthrough;
 	case NOTIF_BAT_CHARGING_STATE:
+		WRITE_ONCE(battmgr->status_jiffies, 0);
 		power_supply_changed(battmgr->bat_psy);
 		break;
 	case NOTIF_BAT_STATUS:
@@ -1228,9 +1244,11 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		}
 		break;
 	case NOTIF_USB_PROPERTY:
+		WRITE_ONCE(battmgr->status_jiffies, 0);
 		power_supply_changed(battmgr->usb_psy);
 		break;
 	case NOTIF_WLS_PROPERTY:
+		WRITE_ONCE(battmgr->status_jiffies, 0);
 		power_supply_changed(battmgr->wls_psy);
 		break;
 	default:
