@@ -7,6 +7,8 @@
 #define pr_fmt(fmt) "PM: " fmt
 
 #include <linux/delay.h>
+#include <linux/moduleparam.h>
+#include <linux/string.h>
 #include <linux/idr.h>
 #include <linux/kernel.h>
 #include <linux/io.h>
@@ -1476,6 +1478,18 @@ static int __init pd_ignore_unused_setup(char *__unused)
 __setup("pd_ignore_unused", pd_ignore_unused_setup);
 
 /**
+ * pm_genpd_ignore_unused - was pd_ignore_unused given on the command line?
+ *
+ * Providers with their own sync_state handling use this to keep the votes the
+ * bootloader left in place, as the core does for genpd_power_off_unused().
+ */
+bool pm_genpd_ignore_unused(void)
+{
+	return pd_ignore_unused;
+}
+EXPORT_SYMBOL_GPL(pm_genpd_ignore_unused);
+
+/**
  * genpd_power_off_unused - Power off all PM domains with no devices in use.
  */
 static int __init genpd_power_off_unused(void)
@@ -1515,12 +1529,48 @@ late_initcall_sync(genpd_power_off_unused);
  * transitions. The "noirq" callbacks may be executed asynchronously, thus in
  * these cases the lock must be held.
  */
+/*
+ * Domains system sleep must leave powered: a comma-separated list of genpd
+ * names, or "*" for all of them (bring-up aid).
+ */
+static char *sleep_keep_on;
+module_param(sleep_keep_on, charp, 0644);
+MODULE_PARM_DESC(sleep_keep_on, "Power domains (comma-separated, or *) system sleep leaves on");
+
+static bool genpd_sleep_keep_on(struct generic_pm_domain *genpd)
+{
+	const char *p = sleep_keep_on;
+	size_t len = strlen(genpd->name);
+
+	/*
+	 * pd_ignore_unused keeps domains nobody claims powered at boot because
+	 * firmware or hardware outside Linux's view still uses them. Turning
+	 * them off at system sleep instead is just as fatal.
+	 */
+	if (pd_ignore_unused && !genpd->device_count)
+		return true;
+
+	while (p && *p) {
+		const char *end = strchrnul(p, ',');
+
+		if ((end - p == 1 && *p == '*') ||
+		    ((size_t)(end - p) == len && !strncmp(p, genpd->name, len)))
+			return true;
+		p = *end ? end + 1 : end;
+	}
+
+	return false;
+}
+
 static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 				 unsigned int depth)
 {
 	struct gpd_link *link;
 
 	if (!genpd_status_on_unlocked(genpd) || genpd_is_always_on(genpd))
+		return;
+
+	if (genpd_sleep_keep_on(genpd))
 		return;
 
 	if (genpd->suspended_count != genpd->device_count
@@ -3815,6 +3865,20 @@ void of_genpd_sync_state(struct device_node *np)
 	if (!np)
 		return;
 
+	/*
+	 * pd_ignore_unused promises to keep domains the bootloader left enabled
+	 * on, even when no driver has claimed them. Clearing stay_on below would
+	 * break that promise: genpd_power_off_unused() honours the flag, but
+	 * until now this path did not, so a domain the firmware still depends on
+	 * was powered off anyway once its provider reached sync_state. On a
+	 * board whose firmware is still scanning out a display through power
+	 * domains no driver describes, that is what takes the panel away.
+	 */
+	if (pd_ignore_unused) {
+		pr_warn_once("genpd: Not syncing state of unused power domains\n");
+		return;
+	}
+
 	mutex_lock(&gpd_list_lock);
 	list_for_each_entry(genpd, &gpd_list, gpd_list_node) {
 		if (genpd->provider == of_fwnode_handle(np)) {
@@ -3846,6 +3910,11 @@ static void genpd_provider_sync_state(struct device *dev)
 		break;
 
 	case GENPD_SYNC_STATE_SIMPLE:
+		/* Same pd_ignore_unused promise as in of_genpd_sync_state(). */
+		if (pd_ignore_unused) {
+			pr_warn_once("genpd: Not syncing state of unused power domains\n");
+			break;
+		}
 		genpd_lock(genpd);
 		genpd->stay_on = false;
 		genpd_power_off(genpd, false, 0);
