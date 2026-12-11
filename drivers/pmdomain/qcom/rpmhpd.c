@@ -41,6 +41,7 @@
  * @addr:		Resource address as looped up using resource name from
  *			cmd-db
  * @state_synced:	Indicator that sync_state has been invoked for the rpmhpd resource
+ * @voted:		Linux has sent a corner vote for this resource
  */
 struct rpmhpd {
 	struct device	*dev;
@@ -57,6 +58,7 @@ struct rpmhpd {
 	const char	*res_name;
 	u32		addr;
 	bool		state_synced;
+	bool		voted;
 };
 
 struct rpmhpd_desc {
@@ -65,6 +67,26 @@ struct rpmhpd_desc {
 };
 
 static DEFINE_MUTEX(rpmhpd_lock);
+
+/* The probed SoC's domains, for rpmhpd_unsynced_level_set() */
+static const struct rpmhpd_desc *rpmhpd_live_desc;
+
+/*
+ * dellimg: with pd_ignore_unused this driver never reaches sync_state (see
+ * rpmhpd_sync_state()), so every domain Linux has voted for at all (CX and
+ * its parent MX on the Dell Inspiron 14 3420, through the ADSP) stays
+ * clamped to its highest corner, TURBO_L1, in the active and sleep sets, for
+ * as long as the system runs. unsynced_level lowers that clamp to the first
+ * corner at or above the given RPMH_REGULATOR_LEVEL_* value (256 = NOM,
+ * 128 = SVS, 64 = LOW_SVS); real requests above it still win, and domains
+ * Linux never voted for keep the bootloader's votes as before.
+ *
+ * Writable at runtime (/sys/module/rpmhpd/parameters/unsynced_level): the
+ * new clamp is applied at once, so the rail voltage and the battery draw
+ * can be compared step by step without a reboot. Default: highest corner,
+ * as before.
+ */
+static unsigned int rpmhpd_unsynced_level = UINT_MAX;
 
 /* RPMH powerdomains */
 
@@ -997,6 +1019,17 @@ static void to_active_sleep(struct rpmhpd *pd, unsigned int corner,
  * We send ACTIVE_ONLY votes for resources without any peers. For others,
  * which have an active only peer, all 3 votes are sent.
  */
+static unsigned int rpmhpd_unsynced_corner(struct rpmhpd *pd, unsigned int corner)
+{
+	unsigned int i;
+
+	for (i = 0; i < pd->level_count - 1; i++)
+		if (pd->level[i] >= rpmhpd_unsynced_level)
+			break;
+
+	return max(i, corner);
+}
+
 static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 {
 	int ret;
@@ -1009,10 +1042,15 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 	if (pd->state_synced || pd == &gfx || pd == &gmxc) {
 		to_active_sleep(pd, corner, &this_active_corner, &this_sleep_corner);
 	} else {
-		/* Clamp to highest corner if sync_state hasn't happened */
-		this_active_corner = pd->level_count - 1;
-		this_sleep_corner = pd->level_count - 1;
+		/*
+		 * Clamp to the highest corner (or unsynced_level) if sync_state
+		 * hasn't happened
+		 */
+		this_active_corner = rpmhpd_unsynced_corner(pd, corner);
+		this_sleep_corner = this_active_corner;
 	}
+
+	pd->voted = true;
 
 	if (peer && peer->enabled) {
 		peer_enabled_corner = max(peer->corner, peer->enable_corner);
@@ -1045,6 +1083,53 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 
 	return ret;
 }
+
+static int rpmhpd_unsynced_level_set(const char *val,
+				     const struct kernel_param *kp)
+{
+	const struct rpmhpd_desc *desc;
+	unsigned int corner;
+	struct rpmhpd *pd;
+	size_t i;
+	int ret;
+
+	ret = param_set_uint(val, kp);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&rpmhpd_lock);
+
+	/* Before probe: the first votes pick the new clamp up by themselves */
+	desc = rpmhpd_live_desc;
+	if (!desc)
+		return 0;
+
+	for (i = 0; i < desc->num_pds; i++) {
+		pd = desc->rpmhpds[i];
+		if (!pd || !pd->voted || pd->state_synced)
+			continue;
+
+		corner = pd->enabled ? max(pd->corner, pd->enable_corner) : 0;
+		ret = rpmhpd_aggregate_corner(pd, corner);
+		if (ret)
+			dev_err(pd->dev, "failed to re-clamp %s\n", pd->res_name);
+		else
+			dev_info(pd->dev, "%s: unsynced clamp now corner %u (level %u)\n",
+				 pd->res_name, pd->active_corner,
+				 pd->level[pd->active_corner]);
+	}
+
+	return 0;
+}
+
+static const struct kernel_param_ops rpmhpd_unsynced_level_ops = {
+	.set = rpmhpd_unsynced_level_set,
+	.get = param_get_uint,
+};
+module_param_cb(unsynced_level, &rpmhpd_unsynced_level_ops,
+		&rpmhpd_unsynced_level, 0644);
+MODULE_PARM_DESC(unsynced_level,
+		 "RPMH_REGULATOR_LEVEL_* clamp for domains voted before sync_state (default: highest corner)");
 
 static int rpmhpd_power_on(struct generic_pm_domain *domain)
 {
@@ -1226,6 +1311,9 @@ static int rpmhpd_probe(struct platform_device *pdev)
 			pm_genpd_add_subdomain(rpmhpds[i]->parent,
 					       &rpmhpds[i]->pd);
 	}
+
+	scoped_guard(mutex, &rpmhpd_lock)
+		rpmhpd_live_desc = desc;
 
 	return of_genpd_add_provider_onecell(pdev->dev.of_node, data);
 }
