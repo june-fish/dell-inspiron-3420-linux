@@ -959,6 +959,9 @@ static const struct of_device_id rpmhpd_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, rpmhpd_match_table);
 
+/* Set at sync_state when pd_ignore_unused keeps the domains clamped. */
+static bool rpmhpd_keep_boot_votes;
+
 static int rpmhpd_send_corner(struct rpmhpd *pd, int state,
 			      unsigned int corner, bool sync)
 {
@@ -1012,6 +1015,14 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 		/* Clamp to highest corner if sync_state hasn't happened */
 		this_active_corner = pd->level_count - 1;
 		this_sleep_corner = pd->level_count - 1;
+		/*
+		 * Kept clamped by pd_ignore_unused: the clamp is for hardware
+		 * that runs while the system does. In the sleep set, vote what
+		 * the consumers ask for, or CX and MX stay at their top corner
+		 * while the SoC sleeps and it never reaches CX power-down.
+		 */
+		if (rpmhpd_keep_boot_votes)
+			this_sleep_corner = pd->active_only ? 0 : corner;
 	}
 
 	if (peer && peer->enabled) {
@@ -1249,7 +1260,10 @@ static void rpmhpd_sync_state(struct device *dev)
 	 * exactly those votes to be kept, so stay unsynced.
 	 */
 	if (pm_genpd_ignore_unused()) {
-		dev_warn(dev, "pd_ignore_unused: keeping boot-time corner votes\n");
+		dev_warn(dev, "pd_ignore_unused: keeping boot-time corner votes while awake\n");
+		mutex_lock(&rpmhpd_lock);
+		rpmhpd_keep_boot_votes = true;
+		mutex_unlock(&rpmhpd_lock);
 		return;
 	}
 
