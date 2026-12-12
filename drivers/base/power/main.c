@@ -53,6 +53,28 @@ module_param(abort_late_at, uint, 0644);
 module_param(abort_noirq_at, uint, 0644);
 static atomic_t late_seq, noirq_seq;
 
+/*
+ * Comma-separated device names whose noirq suspend/resume callbacks are
+ * skipped. A name ends at a comma or at the newline that "echo" appends.
+ */
+static char *skip_noirq;
+module_param(skip_noirq, charp, 0644);
+
+static bool dpm_skip_noirq(struct device *dev)
+{
+	const char *p = skip_noirq, *name = dev_name(dev);
+	size_t len = strlen(name);
+
+	while (p && *p) {
+		const char *end = p + strcspn(p, ",\n");
+
+		if ((size_t)(end - p) == len && !strncmp(p, name, len))
+			return true;
+		p = *end == ',' ? end + 1 : NULL;
+	}
+	return false;
+}
+
 static bool dpm_bisect_abort(struct device *dev, atomic_t *seq, unsigned int at,
 			     const char *phase)
 {
@@ -1558,6 +1580,12 @@ static void device_suspend_noirq(struct device *dev, pm_message_t state, bool as
 
 	if (dpm_bisect_abort(dev, &noirq_seq, abort_noirq_at, "noirq")) {
 		WRITE_ONCE(async_error, -EBUSY);
+		goto Complete;
+	}
+
+	if (dpm_skip_noirq(dev)) {
+		/* Not marked noirq-suspended: the noirq resume is skipped too. */
+		dev_info(dev, "PM bisect: skipping noirq suspend and resume\n");
 		goto Complete;
 	}
 
