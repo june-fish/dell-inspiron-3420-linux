@@ -49,6 +49,30 @@ static const struct pci_ecam_ops pci_dw_ecam_bus_ops = {
 	}
 };
 
+/*
+ * A DesignWare root port left in ECAM mode by firmware, as the MCFG of
+ * Qualcomm's Windows laptops describes it: bus 0 is the root port's own DBI
+ * space, which aliases for every devfn, and the bus below it is a single
+ * link whose type 0 config TLPs reach the endpoint whatever their device
+ * number. Only devfn 0 exists on either bus.
+ */
+static void __iomem *pci_dw_ecam_rp_map_bus(struct pci_bus *bus,
+					    unsigned int devfn, int where)
+{
+	if (devfn)
+		return NULL;
+
+	return pci_ecam_map_bus(bus, devfn, where);
+}
+
+static const struct pci_ecam_ops pci_dw_ecam_rp_ops = {
+	.pci_ops	= {
+		.map_bus	= pci_dw_ecam_rp_map_bus,
+		.read		= pci_generic_config_read,
+		.write		= pci_generic_config_write,
+	}
+};
+
 static const struct of_device_id gen_pci_of_match[] = {
 	{ .compatible = "pci-host-cam-generic",
 	  .data = &pci_generic_cam_ops },
@@ -64,6 +88,8 @@ static const struct of_device_id gen_pci_of_match[] = {
 
 	{ .compatible = "snps,dw-pcie-ecam",
 	  .data = &pci_dw_ecam_bus_ops },
+	{ .compatible = "snps,dw-pcie-ecam-rp",
+	  .data = &pci_dw_ecam_rp_ops },
 
 	{ },
 };
