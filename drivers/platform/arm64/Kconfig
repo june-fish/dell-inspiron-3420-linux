@@ -48,6 +48,23 @@ config EC_ASUS_GLYMUR
 	  temperature sensors readout, fan monitoring, keyboard and EC event
 	  reporting.
 
+config EC_DELL_INSPIRON_3420
+	tristate "Dell Inspiron 14 3420 Embedded Controller driver"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on I2C
+	select REGMAP
+	help
+	  Driver for the Embedded Controller in the Qualcomm Snapdragon-based
+	  Dell Inspiron 14 3420 (SC8180X).
+
+	  The battery, the charger and the Type-C ports of this laptop are
+	  handled by the PMIC firmware. This driver tells the EC that an
+	  operating system is running, passes it the screen-off and standby
+	  notifications around system sleep, drains its event queue and
+	  exposes its RAM as a regmap for debugging.
+
+	  Say M or Y here to include this support.
+
 config EC_HUAWEI_GAOKUN
 	tristate "Huawei Matebook E Go Embedded Controller driver"
 	depends on ARCH_QCOM || COMPILE_TEST

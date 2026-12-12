@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/embedded-controller/dell,inspiron-14-3420-ec.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Dell Inspiron 14 3420 Embedded Controller
+
+maintainers:
+  - june-fish <git@june.fish>
+
+description:
+  The Qualcomm Snapdragon-based Dell Inspiron 14 3420 has an ENE embedded
+  controller whose command interface sits on an I2C bus. It is told about
+  the operating system's presence and sleep state, and signals events on an
+  interrupt line.
+
+properties:
+  compatible:
+    const: dell,inspiron-14-3420-ec
+
+  reg:
+    const: 0x70
+
+  interrupts:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        embedded-controller@70 {
+            compatible = "dell,inspiron-14-3420-ec";
+            reg = <0x70>;
+            interrupts-extended = <&tlmm 8 IRQ_TYPE_LEVEL_LOW>;
+        };
+    };
