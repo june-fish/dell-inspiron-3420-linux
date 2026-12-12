@@ -7452,6 +7452,7 @@ M:	june-fish <git@june.fish>
 L:	linux-arm-msm@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/embedded-controller/dell,inspiron-14-3420-ec.yaml
+F:	drivers/platform/arm64/dell-inspiron-3420-ec.c
 
 DELL LAPTOP DRIVER
 M:	Matthew Garrett <mjg59@srcf.ucam.org>
