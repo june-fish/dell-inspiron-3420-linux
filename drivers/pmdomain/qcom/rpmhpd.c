@@ -1241,6 +1241,18 @@ static void rpmhpd_sync_state(struct device *dev)
 
 	of_genpd_sync_state(dev->of_node);
 
+	/*
+	 * Until sync_state every domain is clamped to its highest corner.
+	 * Syncing drops each domain nobody enabled to corner 0, which removes
+	 * the bootloader's vote for rails that undescribed hardware (a firmware
+	 * framebuffer, for one) still runs from. pd_ignore_unused asks for
+	 * exactly those votes to be kept, so stay unsynced.
+	 */
+	if (pm_genpd_ignore_unused()) {
+		dev_warn(dev, "pd_ignore_unused: keeping boot-time corner votes\n");
+		return;
+	}
+
 	mutex_lock(&rpmhpd_lock);
 	for (i = 0; i < desc->num_pds; i++) {
 		pd = rpmhpds[i];
