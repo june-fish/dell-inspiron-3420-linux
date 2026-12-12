@@ -309,13 +309,24 @@ static u8 *ath11k_dp_rxdesc_mpdu_start_addr2(struct ath11k_base *ab,
 static void ath11k_dp_service_mon_ring(struct timer_list *t)
 {
 	struct ath11k_base *ab = timer_container_of(ab, t, mon_reap_timer);
-	int i;
+	int i, n = 0;
 
 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++)
-		ath11k_dp_rx_process_mon_rings(ab, i, NULL, DP_MON_SERVICE_BUDGET);
+		n += ath11k_dp_rx_process_mon_rings(ab, i, NULL, DP_MON_SERVICE_BUDGET);
+
+	/*
+	 * The status ring is mostly empty on an idle link, yet this timer ran
+	 * 60-100 times a second (and kept the CPUs out of deep idle). Back off
+	 * while nothing arrives, up to 32x, and return to the base interval as
+	 * soon as the ring has work again.
+	 */
+	if (n)
+		ab->mon_reap_idle = 0;
+	else if (ab->mon_reap_idle < 5)
+		ab->mon_reap_idle++;
 
 	mod_timer(&ab->mon_reap_timer, jiffies +
-		  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
+		  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL << ab->mon_reap_idle));
 }
 
 static int ath11k_dp_purge_mon_ring(struct ath11k_base *ab)
@@ -5785,6 +5796,7 @@ int ath11k_dp_rx_pdev_mon_detach(struct ath11k *ar)
 int ath11k_dp_rx_pktlog_start(struct ath11k_base *ab)
 {
 	/* start reap timer */
+	ab->mon_reap_idle = 0;
 	mod_timer(&ab->mon_reap_timer,
 		  jiffies + msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
 
