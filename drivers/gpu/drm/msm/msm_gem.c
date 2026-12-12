@@ -890,6 +890,16 @@ int msm_gem_dumb_create(struct drm_file *file, struct drm_device *dev,
 	if (ret)
 		return ret;
 
+	/*
+	 * Mesa's freedreno lays out linear a6xx images with the height
+	 * rounded up (to 4 rows), and rejects an imported buffer that is
+	 * smaller than that layout. With a separate display device (kmsro,
+	 * msm.separate_gpu_kms) every scanout buffer is such an import, so
+	 * a mode like 1680x1050 (1050 rows, size not page-rounded far enough)
+	 * cannot be rendered to at all. Leave room for 16-row alignment.
+	 */
+	args->size = PAGE_ALIGN((u64)args->pitch * round_up(args->height, 16));
+
 	return msm_gem_new_handle(dev, file, args->size,
 			MSM_BO_SCANOUT | MSM_BO_WC, &args->handle, "dumb");
 }
