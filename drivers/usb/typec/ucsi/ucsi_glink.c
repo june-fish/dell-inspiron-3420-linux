@@ -4,6 +4,7 @@
  * Copyright (c) 2023, Linaro Ltd
  */
 #include <linux/auxiliary_bus.h>
+#include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_device.h>
@@ -321,8 +322,27 @@ static void pmic_glink_ucsi_register(struct work_struct *work)
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
 
 	if (!ucsi->ucsi_registered && pd_running) {
-		ucsi_register(ucsi->ucsi);
-		ucsi->ucsi_registered = true;
+		int tries = 40;
+		int ret;
+
+		/*
+		 * The PPM may not answer yet when the charger PD has only just
+		 * come up (seen on the Dell Inspiron 14 3420, where Linux boots
+		 * the ADSP itself: the version reads back as 0 and
+		 * ucsi_register() fails with -ENODEV). Without a retry no ports
+		 * are ever registered.
+		 */
+		do {
+			ret = ucsi_register(ucsi->ucsi);
+			if (!ret)
+				break;
+			msleep(500);
+		} while (--tries);
+
+		if (ret)
+			dev_err(ucsi->dev, "failed to register UCSI: %d\n", ret);
+		else
+			ucsi->ucsi_registered = true;
 	} else if (ucsi->ucsi_registered && !pd_running) {
 		ucsi_unregister(ucsi->ucsi);
 		ucsi->ucsi_registered = false;
