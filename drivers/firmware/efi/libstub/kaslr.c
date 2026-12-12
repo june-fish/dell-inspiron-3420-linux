@@ -111,10 +111,29 @@ efi_status_t efi_kaslr_relocate_kernel(unsigned long *image_addr,
 		/*
 		 * If KASLR is enabled, and we have some randomness available,
 		 * locate the kernel at a randomized offset in physical memory.
+		 *
+		 * Prefer a slot above 4 GiB if there is one. Memory below
+		 * 4 GiB is all that 32-bit DMA masters can reach, and the
+		 * kernel sizes and places its early reservations there (the
+		 * default CMA area, swiotlb, the low crashkernel region)
+		 * after the image has been placed. An image dropped into the
+		 * middle of the largest free block below 4 GiB makes a CMA
+		 * area that would otherwise fit fail to reserve, on a random
+		 * fraction of boots. The randomization range shrinks by at
+		 * most 4 GiB; the virtual placement has its own seed.
 		 */
-		status = efi_random_alloc(*reserve_size, min_kimg_align,
-					  reserve_addr, phys_seed,
-					  EFI_LOADER_CODE, 0, EFI_ALLOC_LIMIT);
+		status = EFI_OUT_OF_RESOURCES;
+		if (IS_ENABLED(CONFIG_64BIT))
+			status = efi_random_alloc(*reserve_size, min_kimg_align,
+						  reserve_addr, phys_seed,
+						  EFI_LOADER_CODE,
+						  (unsigned long)U32_MAX + 1,
+						  EFI_ALLOC_LIMIT);
+		if (status != EFI_SUCCESS)
+			status = efi_random_alloc(*reserve_size, min_kimg_align,
+						  reserve_addr, phys_seed,
+						  EFI_LOADER_CODE, 0,
+						  EFI_ALLOC_LIMIT);
 		if (status != EFI_SUCCESS)
 			efi_warn("efi_random_alloc() failed: 0x%lx\n", status);
 	} else {
