@@ -1807,6 +1807,7 @@ static void qcom_swrm_remove(struct platform_device *pdev)
 static int __maybe_unused swrm_runtime_resume(struct device *dev)
 {
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+	bool reinit = ctrl->clock_stop_not_supported;
 	int ret;
 
 	if (ctrl->wake_irq > 0) {
@@ -1817,23 +1818,7 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 	clk_prepare_enable(ctrl->hclk);
 	enable_irq(ctrl->irq);
 
-	if (ctrl->clock_stop_not_supported) {
-		reinit_completion(&ctrl->enumeration);
-		ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
-		usleep_range(100, 105);
-
-		qcom_swrm_init(ctrl);
-
-		usleep_range(100, 105);
-		if (!swrm_wait_for_frame_gen_enabled(ctrl))
-			dev_err(ctrl->dev, "link failed to connect\n");
-
-		/* wait for hw enumeration to complete */
-		wait_for_completion_timeout(&ctrl->enumeration,
-					    msecs_to_jiffies(TIMEOUT_MS));
-		qcom_swrm_get_device_status(ctrl);
-		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
-	} else {
+	if (!reinit) {
 		reset_control_reset(ctrl->audio_cgcr);
 
 		if (ctrl->version == SWRM_VERSION_1_7_0) {
@@ -1862,12 +1847,41 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 				ctrl->intr_mask);
 
 		usleep_range(100, 105);
+		if (swrm_wait_for_frame_gen_enabled(ctrl)) {
+			ret = sdw_bus_exit_clk_stop(&ctrl->bus);
+			if (ret < 0)
+				dev_err(ctrl->dev, "bus failed to exit clock stop %d\n", ret);
+		} else {
+			/*
+			 * The WCD934x's v1.3.0 controller does not restart
+			 * frame generation from a clock stop (seen on the Dell
+			 * Inspiron 14 3420: COMP_STATUS stays 0x08). That path
+			 * is taken until a peripheral without clock-stop
+			 * support has been enumerated, so a controller that
+			 * suspended before its WSA881x amplifiers attached
+			 * never saw them again. A reset brings the link back.
+			 */
+			dev_warn(ctrl->dev, "link failed to connect, resetting the controller\n");
+			reinit = true;
+		}
+	}
+
+	if (reinit) {
+		reinit_completion(&ctrl->enumeration);
+		ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
+		usleep_range(100, 105);
+
+		qcom_swrm_init(ctrl);
+
+		usleep_range(100, 105);
 		if (!swrm_wait_for_frame_gen_enabled(ctrl))
 			dev_err(ctrl->dev, "link failed to connect\n");
 
-		ret = sdw_bus_exit_clk_stop(&ctrl->bus);
-		if (ret < 0)
-			dev_err(ctrl->dev, "bus failed to exit clock stop %d\n", ret);
+		/* wait for hw enumeration to complete */
+		wait_for_completion_timeout(&ctrl->enumeration,
+					    msecs_to_jiffies(TIMEOUT_MS));
+		qcom_swrm_get_device_status(ctrl);
+		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
 	}
 
 	return 0;
