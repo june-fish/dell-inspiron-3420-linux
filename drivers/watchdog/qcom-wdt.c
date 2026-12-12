@@ -52,7 +52,15 @@ struct qcom_wdt {
 	unsigned long		rate;
 	void __iomem		*base;
 	const u32		*layout;
+	/* suspend_pet_s: barks left to pet while the system sleeps */
+	bool			sleep_pet;
+	unsigned int		sleep_pets_left;
+	unsigned int		sleep_pets;
 };
+
+/* Bark and bite times while the bark interrupt pets the dog in sleep. */
+#define QCOM_WDT_SLEEP_BARK_S	10
+#define QCOM_WDT_SLEEP_BITE_S	20
 
 static void __iomem *wdt_addr(struct qcom_wdt *wdt, enum wdt_reg reg)
 {
@@ -68,6 +76,17 @@ struct qcom_wdt *to_qcom_wdt(struct watchdog_device *wdd)
 static irqreturn_t qcom_wdt_isr(int irq, void *arg)
 {
 	struct watchdog_device *wdd = arg;
+	struct qcom_wdt *wdt = to_qcom_wdt(wdd);
+
+	if (READ_ONCE(wdt->sleep_pet)) {
+		/* Asleep: pet until the budget is used up, then let it bite. */
+		if (wdt->sleep_pets_left) {
+			wdt->sleep_pets_left--;
+			wdt->sleep_pets++;
+			writel(1, wdt_addr(wdt, WDT_RST));
+		}
+		return IRQ_HANDLED;
+	}
 
 	watchdog_notify_pretimeout(wdd);
 
@@ -322,8 +341,13 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 		if (irq < 0 && irq != -ENXIO)
 			return irq;
 		if (irq > 0) {
-			ret = devm_request_irq(dev, irq, qcom_wdt_isr, 0,
-					       "wdt_bark", &wdt->wdd);
+			/*
+			 * IRQF_NO_SUSPEND: the bark stays armed (without being
+			 * a wakeup source) for suspend_pet_s below.
+			 */
+			ret = devm_request_irq(dev, irq, qcom_wdt_isr,
+					       IRQF_NO_SUSPEND, "wdt_bark",
+					       &wdt->wdd);
 			if (ret)
 				return ret;
 
@@ -379,12 +403,45 @@ static bool keep_running_in_suspend;
 module_param(keep_running_in_suspend, bool, 0644);
 MODULE_PARM_DESC(keep_running_in_suspend, "Do not stop the watchdog on system suspend (bring-up)");
 
+/*
+ * With keep_running_in_suspend, sleeps longer than the hardware maximum
+ * (about 32 s) still reset the machine unless something pets the dog. With
+ * suspend_pet_s set, the bark interrupt (not a wakeup source, so the system
+ * stays asleep) pets it every 10 s for up to that many seconds of sleep; after
+ * that it bites. So a suspend or resume path that hangs with interrupts off
+ * resets within 20 s, and a sleep that never wakes up resets once the budget
+ * is used up. Set it a little longer than the RTC wake used for the test.
+ */
+static unsigned int suspend_pet_s;
+module_param(suspend_pet_s, uint, 0644);
+MODULE_PARM_DESC(suspend_pet_s, "With keep_running_in_suspend: pet from the bark interrupt for up to this many seconds of sleep (0: off)");
+
+static void qcom_wdt_program(struct qcom_wdt *wdt, unsigned int bark,
+			     unsigned int bite)
+{
+	writel(0, wdt_addr(wdt, WDT_EN));
+	writel(1, wdt_addr(wdt, WDT_RST));
+	writel(bark * wdt->rate, wdt_addr(wdt, WDT_BARK_TIME));
+	writel(bite * wdt->rate, wdt_addr(wdt, WDT_BITE_TIME));
+	writel(QCOM_WDT_ENABLE, wdt_addr(wdt, WDT_EN));
+}
+
 static int __maybe_unused qcom_wdt_suspend(struct device *dev)
 {
 	struct qcom_wdt *wdt = dev_get_drvdata(dev);
 
-	if (keep_running_in_suspend)
+	if (keep_running_in_suspend) {
+		if (suspend_pet_s && wdt->wdd.info == &qcom_wdt_pt_info &&
+		    (readl(wdt_addr(wdt, WDT_EN)) & QCOM_WDT_ENABLE)) {
+			wdt->sleep_pets = 0;
+			wdt->sleep_pets_left = DIV_ROUND_UP(suspend_pet_s,
+							    QCOM_WDT_SLEEP_BARK_S);
+			WRITE_ONCE(wdt->sleep_pet, true);
+			qcom_wdt_program(wdt, QCOM_WDT_SLEEP_BARK_S,
+					 QCOM_WDT_SLEEP_BITE_S);
+		}
 		return 0;
+	}
 
 	if (watchdog_active(&wdt->wdd))
 		qcom_wdt_stop(&wdt->wdd);
@@ -395,6 +452,13 @@ static int __maybe_unused qcom_wdt_suspend(struct device *dev)
 static int __maybe_unused qcom_wdt_resume(struct device *dev)
 {
 	struct qcom_wdt *wdt = dev_get_drvdata(dev);
+
+	if (READ_ONCE(wdt->sleep_pet)) {
+		WRITE_ONCE(wdt->sleep_pet, false);
+		qcom_wdt_start(&wdt->wdd);
+		dev_info(dev, "petted %u times in sleep\n", wdt->sleep_pets);
+		return 0;
+	}
 
 	if (keep_running_in_suspend)
 		return 0;
