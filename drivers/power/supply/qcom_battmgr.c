@@ -1243,13 +1243,23 @@ static void qcom_battmgr_sc8280xp_strcpy(char *dest, const char *src)
 {
 	size_t len = src[0];
 
-	/* Some firmware versions return Pascal-style strings */
-	if (len < BATTMGR_STRING_LEN && len == strnlen(src + 1, BATTMGR_STRING_LEN - 1)) {
+	/*
+	 * Some firmware versions return Pascal-style strings. The sc8180x
+	 * firmware on the Dell Inspiron 14 3420 pads them with repeated
+	 * characters instead of NULs ("\rDELL 2VKW931TZZZZZZZ", "BYD????..."),
+	 * so a length byte that is not a printable character is trusted on
+	 * its own, and a C string loses a trailing run of '?' padding.
+	 */
+	if (len && len < 0x20 && len < BATTMGR_STRING_LEN) {
 		memcpy(dest, src + 1, len);
 		dest[len] = '\0';
-	} else {
-		strscpy(dest, src, BATTMGR_STRING_LEN);
+		return;
 	}
+
+	strscpy(dest, src, BATTMGR_STRING_LEN);
+	len = strlen(dest);
+	while (len > 1 && dest[len - 1] == '?')
+		dest[--len] = '\0';
 }
 
 static unsigned int qcom_battmgr_sc8280xp_parse_technology(const char *chemistry)
