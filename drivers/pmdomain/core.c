@@ -1514,6 +1514,16 @@ late_initcall_sync(genpd_power_off_unused);
 
 #ifdef CONFIG_PM_SLEEP
 
+/*
+ * pd_ignore_unused keeps domains nobody claims powered at boot because
+ * firmware or hardware outside Linux's view still uses them. Turning them
+ * off at system sleep instead is just as fatal.
+ */
+static bool genpd_sleep_keep_on(struct generic_pm_domain *genpd)
+{
+	return pd_ignore_unused && !genpd->device_count;
+}
+
 /**
  * genpd_sync_power_off - Synchronously power off a PM domain and its parents.
  * @genpd: PM domain to power off, if possible.
@@ -1533,6 +1543,9 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 	struct gpd_link *link;
 
 	if (!genpd_status_on_unlocked(genpd) || genpd_is_always_on(genpd))
+		return;
+
+	if (genpd_sleep_keep_on(genpd))
 		return;
 
 	if (genpd->suspended_count != genpd->device_count
