@@ -7,6 +7,8 @@
 #define pr_fmt(fmt) "PM: " fmt
 
 #include <linux/delay.h>
+#include <linux/moduleparam.h>
+#include <linux/string.h>
 #include <linux/idr.h>
 #include <linux/kernel.h>
 #include <linux/io.h>
@@ -1515,13 +1517,37 @@ late_initcall_sync(genpd_power_off_unused);
 #ifdef CONFIG_PM_SLEEP
 
 /*
- * pd_ignore_unused keeps domains nobody claims powered at boot because
- * firmware or hardware outside Linux's view still uses them. Turning them
- * off at system sleep instead is just as fatal.
+ * Domains system sleep must leave powered: a comma-separated list of genpd
+ * names, or "*" for all of them (bring-up aid).
  */
+static char *sleep_keep_on;
+module_param(sleep_keep_on, charp, 0644);
+MODULE_PARM_DESC(sleep_keep_on, "Power domains (comma-separated, or *) system sleep leaves on");
+
 static bool genpd_sleep_keep_on(struct generic_pm_domain *genpd)
 {
-	return pd_ignore_unused && !genpd->device_count;
+	const char *p = sleep_keep_on;
+	size_t len = strlen(genpd->name);
+
+	/*
+	 * pd_ignore_unused keeps domains nobody claims powered at boot because
+	 * firmware or hardware outside Linux's view still uses them. Turning
+	 * them off at system sleep instead is just as fatal.
+	 */
+	if (pd_ignore_unused && !genpd->device_count)
+		return true;
+
+	/* A name ends at a comma or at the newline that "echo" appends. */
+	while (p && *p) {
+		const char *end = p + strcspn(p, ",\n");
+
+		if ((end - p == 1 && *p == '*') ||
+		    ((size_t)(end - p) == len && !strncmp(p, genpd->name, len)))
+			return true;
+		p = *end == ',' ? end + 1 : NULL;
+	}
+
+	return false;
 }
 
 /**
