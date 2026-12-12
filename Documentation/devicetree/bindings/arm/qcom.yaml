@@ -924,6 +924,7 @@ properties:
 
       - items:
           - enum:
+              - dell,inspiron-14-3420
               - lenovo,flex-5g
               - microsoft,surface-prox
               - qcom,sc8180x-primus
