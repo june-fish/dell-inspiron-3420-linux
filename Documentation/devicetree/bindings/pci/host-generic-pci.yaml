@@ -81,6 +81,15 @@ properties:
               - marvell,armada8k-pcie-ecam
               - socionext,synquacer-pcie-ecam
           - const: snps,dw-pcie-ecam
+      - description: |
+          A Synopsys DesignWare PCIe root port that firmware has trained and
+          left in ECAM mode, as the MCFG table of Qualcomm's Windows-on-Arm
+          laptops describes it. The first bus is the root port's own
+          configuration space, which aliases for every device number, and the
+          bus below it is a single link whose type 0 config TLPs reach the
+          endpoint whatever their device number. Only device 0 exists on
+          either bus.
+        const: snps,dw-pcie-ecam-rp
       - description:
           CAM or ECAM compliant PCI host controllers without any quirks
         enum:
@@ -107,6 +116,14 @@ properties:
   iommu-map: true
   iommu-map-mask: true
   msi-parent: true
+
+  interconnects:
+    maxItems: 2
+
+  interconnect-names:
+    items:
+      - const: pcie-mem
+      - const: cpu-pcie
 
   ats-supported:
     description:
