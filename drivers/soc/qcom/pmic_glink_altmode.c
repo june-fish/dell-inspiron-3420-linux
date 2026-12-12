@@ -450,7 +450,8 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 	alt_port->orientation = pmic_glink_altmode_orientation(orientation);
 	alt_port->svid = svid;
 	alt_port->mux_ctrl = mux;
-	alt_port->mode = mode;
+	/* As in the sc8280xp message, DPAM_HPD_A (1) is pin assignment A. */
+	alt_port->mode = mode >= DPAM_HPD_A ? mode - DPAM_HPD_A : mode;
 	alt_port->hpd_state = hpd_state;
 	alt_port->hpd_irq = hpd_irq;
 	queue_work(system_freezable_wq, &alt_port->work);
