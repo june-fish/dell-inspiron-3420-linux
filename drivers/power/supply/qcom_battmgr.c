@@ -6,6 +6,7 @@
  */
 #include <linux/auxiliary_bus.h>
 #include <linux/devm-helpers.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/nvmem-consumer.h>
@@ -339,6 +340,7 @@ struct qcom_battmgr {
 	 * firmware, as it then stops responding.
 	 */
 	struct mutex lock;
+	unsigned long bat_changed_jiffies;
 };
 
 static int qcom_battmgr_request(struct qcom_battmgr *battmgr, void *data, size_t len)
@@ -1207,10 +1209,23 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	case NOTIF_BAT_INFO:
 		battmgr->info.valid = false;
 		fallthrough;
-	case NOTIF_BAT_STATUS:
-	case NOTIF_BAT_PROPERTY:
 	case NOTIF_BAT_CHARGING_STATE:
 		power_supply_changed(battmgr->bat_psy);
+		break;
+	case NOTIF_BAT_STATUS:
+	case NOTIF_BAT_PROPERTY:
+		/*
+		 * Some firmware (sc8180x, Dell Inspiron 14 3420) sends these a
+		 * few times a second. Every one becomes a uevent, a udev worker
+		 * and a full UPower refresh of a dozen properties, each a round
+		 * trip to the ADSP: about 20 messages a second at idle for a
+		 * number that changes slowly. Report at most one every 2 s; a
+		 * read in between still gets fresh values from the firmware.
+		 */
+		if (time_after(jiffies, battmgr->bat_changed_jiffies + 2 * HZ)) {
+			battmgr->bat_changed_jiffies = jiffies;
+			power_supply_changed(battmgr->bat_psy);
+		}
 		break;
 	case NOTIF_USB_PROPERTY:
 		power_supply_changed(battmgr->usb_psy);
