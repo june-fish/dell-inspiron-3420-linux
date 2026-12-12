@@ -3815,6 +3815,19 @@ void of_genpd_sync_state(struct device_node *np)
 	if (!np)
 		return;
 
+	/*
+	 * pd_ignore_unused promises to keep the domains the bootloader left
+	 * enabled on, even when no driver has claimed them, and
+	 * genpd_power_off_unused() honours it. Clearing stay_on below would
+	 * break that promise as soon as a provider reaches sync_state. On a
+	 * board whose firmware is still scanning out a display through power
+	 * domains no driver describes, that is what takes the panel away.
+	 */
+	if (pd_ignore_unused) {
+		pr_warn_once("genpd: Not syncing state of unused power domains\n");
+		return;
+	}
+
 	mutex_lock(&gpd_list_lock);
 	list_for_each_entry(genpd, &gpd_list, gpd_list_node) {
 		if (genpd->provider == of_fwnode_handle(np)) {
@@ -3846,6 +3859,11 @@ static void genpd_provider_sync_state(struct device *dev)
 		break;
 
 	case GENPD_SYNC_STATE_SIMPLE:
+		/* Same pd_ignore_unused promise as in of_genpd_sync_state(). */
+		if (pd_ignore_unused) {
+			pr_warn_once("genpd: Not syncing state of unused power domains\n");
+			break;
+		}
 		genpd_lock(genpd);
 		genpd->stay_on = false;
 		genpd_power_off(genpd, false, 0);
