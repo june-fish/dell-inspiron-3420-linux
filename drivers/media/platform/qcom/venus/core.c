@@ -381,6 +381,9 @@ static void venus_unreserve_iova_region(struct device *dev, struct dma_iova_stat
 {
 	unsigned int i;
 
+	if (!state)
+		return;
+
 	for (i = 0; dma_iova_size(&state[i]); i++)
 		dma_iova_free(dev, &state[i]);
 }
