@@ -392,6 +392,9 @@ static void venus_unreserve_iova_region(struct device *dev, struct dma_iova_stat
 {
 	unsigned int i;
 
+	if (!state)
+		return;
+
 	for (i = 0; dma_iova_size(&state[i]); i++)
 		dma_iova_free(dev, &state[i]);
 }
@@ -483,12 +486,25 @@ static int venus_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	ret = venus_reserve_iova_region(dev, &core->iova_state, VENUS_NP_RESERVE_IOVA_START,
-					VENUS_NP_RESERVE_IOVA_SIZE);
-	if (ret)
-		goto err_core_put;
+	/*
+	 * Without an IOMMU the device addresses are physical addresses:
+	 * there is no IOVA space to reserve a part of, and the DMA mask
+	 * cannot go below 32 bits. Keep the buffers under the same limit
+	 * with the bus DMA limit instead.
+	 */
+	if (device_iommu_mapped(dev)) {
+		ret = venus_reserve_iova_region(dev, &core->iova_state,
+						VENUS_NP_RESERVE_IOVA_START,
+						VENUS_NP_RESERVE_IOVA_SIZE);
+		if (ret)
+			goto err_core_put;
 
-	ret = dma_set_mask_and_coherent(dev, core->res->dma_mask);
+		ret = dma_set_mask_and_coherent(dev, core->res->dma_mask);
+	} else {
+		dev->bus_dma_limit = min_not_zero(dev->bus_dma_limit,
+						  core->res->dma_mask);
+		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	}
 	if (ret)
 		goto err_unresv_iova_region;
 
