@@ -42,6 +42,11 @@
 #define CPU_CS_SCIACMDARG0_PC_READY		BIT(8)
 #define CPU_CS_SCIACMDARG0_INIT_IDLE_MSG_MASK	BIT(30)
 
+/* Iris1: queue table and shared region of the DSP (CVP) interface */
+#define CPU_CS_VMIMSG				0x34
+#define CPU_CS_VMIMSGAG0			0x38
+#define CPU_CS_VMIMSGAG1			0x3c
+
 /* HFI queue table info */
 #define CPU_CS_SCIACMDARG1			0x50
 

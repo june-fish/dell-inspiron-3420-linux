@@ -1115,6 +1115,55 @@ static const struct venus_resources sc7180_res = {
 	.enc_nodename = "video-encoder",
 };
 
+/* The clock controller's rates; the vendor tree lists other numbers. */
+static const struct freq_tbl sc8180x_freq_table[] = {
+	{ 0, 533000000 },
+	{ 0, 444000000 },
+	{ 0, 365000000 },
+	{ 0, 338000000 },
+	{ 0, 240000000 },
+	{ 0, 200000000 },
+};
+
+/*
+ * SM8150 and SC8180X: Iris1 hardware. Towards the host it is a Venus 4xx
+ * (same register layout and HFI as SDM845) with one codec core; the
+ * second core (CVP) is not used.
+ */
+static const struct venus_resources sc8180x_res = {
+	.freq_tbl = sc8180x_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(sc8180x_freq_table),
+	.bw_tbl_enc = sdm845_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(sdm845_bw_table_enc),
+	.bw_tbl_dec = sdm845_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(sdm845_bw_table_dec),
+	.clks = { "core", "iface", "bus" },
+	.clks_num = 3,
+	.resets = { "bus", "core", "vcodec0_bus", "vcodec1_bus" },
+	.resets_num = 4,
+	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
+	.vcodec_clks_num = 2,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
+	.vcodec_pmdomains_num = 2,
+	.opp_pmdomain = (const char *[]) { "mmcx" },
+	.opp_pmdomain_num = 1,
+	.vcodec_num = 1,
+	.max_load = 3916800,	/* 1920x1088@480 */
+	.hfi_version = HFI_VERSION_4XX,
+	.vpu_version = VPU_VERSION_IRIS1,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0xe0000000 - 1,
+	.cp_start = 0,
+	.cp_size = 0x25800000,
+	.cp_nonpixel_start = 0x1000000,
+	.cp_nonpixel_size = 0x24800000,
+	.fwname = "qcom/sc8180x/qcvss8180.mbn",
+	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
+};
+
 #if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
 static const struct freq_tbl sm8250_freq_table[] = {
 	{ 0, 444000000 },
@@ -1299,6 +1348,7 @@ static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,qcm2290-venus", .data = &qcm2290_res, },
 #endif
 	{ .compatible = "qcom,sc7180-venus", .data = &sc7180_res, },
+	{ .compatible = "qcom,sc8180x-venus", .data = &sc8180x_res, },
 	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
 	{ .compatible = "qcom,sdm845-venus", .data = &sdm845_res, },
 	{ .compatible = "qcom,sdm845-venus-v2", .data = &sdm845_res_v2, },
