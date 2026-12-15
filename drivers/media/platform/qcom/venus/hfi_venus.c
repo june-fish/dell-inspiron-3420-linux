@@ -477,6 +477,11 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
 		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
 		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK_V6 |
 			      WRAPPER_INTR_MASK_A2HCPU_MASK);
+	} else if (IS_IRIS1(hdev->core)) {
+		/* All interrupts are masked after reset: unmask CPU and WD */
+		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
+		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK |
+			      WRAPPER_INTR_MASK_A2HCPU_MASK);
 	} else {
 		mask_val = WRAPPER_INTR_MASK_A2HVCODEC_MASK;
 	}
@@ -549,6 +554,21 @@ static int venus_run(struct venus_hfi_device *hdev)
 	if (hdev->sfr.da)
 		writel(hdev->sfr.da, cpu_cs_base + SFR_ADDR);
 
+	if (IS_IRIS1(hdev->core)) {
+		void __iomem *wrapper_base = hdev->core->wrapper_base;
+
+		/*
+		 * The firmware wants the DSP interface queues described
+		 * as well. Without a DSP session they are the CPU queues.
+		 */
+		writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_VMIMSG);
+		writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_VMIMSGAG0);
+		writel(SHARED_QSIZE, cpu_cs_base + CPU_CS_VMIMSGAG1);
+
+		writel(0, wrapper_base + WRAPPER_CPU_CGC_DIS);
+		writel(0, wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
+	}
+
 	ret = venus_boot_core(hdev);
 	if (ret) {
 		dev_err(dev, "failed to reset venus core\n");
@@ -571,7 +591,8 @@ static int venus_halt_axi(struct venus_hfi_device *hdev)
 	u32 mask_val;
 	int ret;
 
-	if (IS_AR50_LITE(hdev->core))
+	/* Iris1 has no AXI halt request: the core is idle once suspended */
+	if (IS_AR50_LITE(hdev->core) || IS_IRIS1(hdev->core))
 		return 0;
 
 	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core)) {
