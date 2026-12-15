@@ -56,6 +56,17 @@ static void venus_coredump(struct venus_core *core)
 	dev_coredumpv(dev, data, mem_size, GFP_KERNEL);
 }
 
+/*
+ * The recovery powers the core up and loads the firmware again. It must
+ * not run while the system suspends or resumes, when runtime PM is
+ * disabled and the core cannot be powered: use the freezable workqueue.
+ */
+static void venus_schedule_recovery(struct venus_core *core)
+{
+	queue_delayed_work(system_freezable_wq, &core->work,
+			   msecs_to_jiffies(10));
+}
+
 static void venus_event_notify(struct venus_core *core, u32 event)
 {
 	struct venus_inst *inst;
@@ -76,7 +87,7 @@ static void venus_event_notify(struct venus_core *core, u32 event)
 	mutex_unlock(&core->lock);
 
 	disable_irq_nosync(core->irq);
-	schedule_delayed_work(&core->work, msecs_to_jiffies(10));
+	venus_schedule_recovery(core);
 }
 
 static const struct hfi_core_ops venus_core_ops = {
@@ -164,7 +175,7 @@ static void venus_sys_error_handler(struct work_struct *work)
 		dev_warn_ratelimited(core->dev,
 				     "System error has occurred, recovery failed to %s\n",
 				     err_msg);
-		schedule_delayed_work(&core->work, msecs_to_jiffies(10));
+		venus_schedule_recovery(core);
 		return;
 	}
 
@@ -637,6 +648,36 @@ static void venus_core_shutdown(struct platform_device *pdev)
 	pm_runtime_put_sync(core->dev);
 }
 
+/*
+ * The firmware did not get ready for power collapse in time: it hangs.
+ * Failing the suspend would leave the core powered with runtime PM in the
+ * error state, and would fail every system suspend from then on. Handle
+ * it like a firmware watchdog timeout instead: fail the sessions, stop
+ * the firmware, let the caller power the core down, and leave loading the
+ * firmware again to the recovery work.
+ */
+static void venus_stop_hung_firmware(struct venus_core *core)
+{
+	struct venus_inst *inst;
+
+	dev_err(core->dev, "the firmware does not go idle, stopping it\n");
+
+	mutex_lock(&core->lock);
+	/* Unless a recovery is pending already */
+	if (!test_and_set_bit(0, &core->sys_error)) {
+		list_for_each_entry(inst, &core->instances, list)
+			inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
+		disable_irq_nosync(core->irq);
+	}
+
+	core->ops->core_deinit(core);
+	core->state = CORE_UNINIT;
+	venus_shutdown(core);
+	mutex_unlock(&core->lock);
+
+	venus_schedule_recovery(core);
+}
+
 static __maybe_unused int venus_runtime_suspend(struct device *dev)
 {
 	struct venus_core *core = dev_get_drvdata(dev);
@@ -644,7 +685,9 @@ static __maybe_unused int venus_runtime_suspend(struct device *dev)
 	int ret;
 
 	ret = hfi_core_suspend(core);
-	if (ret)
+	if (ret == -ETIMEDOUT)
+		venus_stop_hung_firmware(core);
+	else if (ret)
 		return ret;
 
 	if (pm_ops->core_power) {

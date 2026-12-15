@@ -235,6 +235,7 @@ int venus_boot(struct venus_core *core)
 
 	core->fw.mem_size = mem_size;
 	core->fw.mem_phys = mem_phys;
+	core->fw.started = true;
 
 	if (core->use_tz)
 		ret = qcom_pas_auth_and_reset(VENUS_PAS_ID);
@@ -274,10 +275,16 @@ int venus_shutdown(struct venus_core *core)
 {
 	int ret;
 
+	/* Once per boot: the recovery may find the firmware stopped already */
+	if (!core->fw.started)
+		return 0;
+
 	if (core->use_tz)
 		ret = qcom_pas_shutdown(VENUS_PAS_ID);
 	else
 		ret = venus_shutdown_no_tz(core);
+
+	core->fw.started = false;
 
 	return ret;
 }

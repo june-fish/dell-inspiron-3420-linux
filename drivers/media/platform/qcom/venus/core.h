@@ -228,6 +228,7 @@ struct venus_core {
 		size_t mapped_mem_size;
 		phys_addr_t mem_phys;
 		size_t mem_size;
+		bool started;
 	} fw;
 	struct mutex lock;
 	struct list_head instances;
