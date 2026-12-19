@@ -586,7 +586,8 @@ err_venus_shutdown:
 err_firmware_deinit:
 	venus_firmware_deinit(core);
 err_runtime_disable:
-	pm_runtime_put_noidle(dev);
+	/* The firmware is not running: this only powers the core down */
+	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
 	pm_runtime_set_suspended(dev);
 	v4l2_device_unregister(&core->v4l2_dev);
