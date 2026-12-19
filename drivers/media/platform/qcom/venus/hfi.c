@@ -107,6 +107,15 @@ int hfi_core_deinit(struct venus_core *core, bool blocking)
 	if (!core->ops)
 		goto unlock;
 
+	/*
+	 * Let the firmware power-collapse before it is stopped. Stopping a
+	 * running Iris1 firmware leaves the core in a state from which it
+	 * often does not boot again.
+	 */
+	ret = core->ops->suspend(core);
+	if (ret)
+		dev_warn(core->dev, "firmware did not power-collapse (%d)\n", ret);
+
 	ret = core->ops->core_deinit(core);
 
 	if (!ret)
