@@ -2992,11 +2992,6 @@
 					required-opps = <&rpmhpd_opp_low_svs>;
 				};
 
-				opp-240000000 {
-					opp-hz = /bits/ 64 <240000000>;
-					required-opps = <&rpmhpd_opp_low_svs>;
-				};
-
 				opp-338000000 {
 					opp-hz = /bits/ 64 <338000000>;
 					required-opps = <&rpmhpd_opp_svs>;
